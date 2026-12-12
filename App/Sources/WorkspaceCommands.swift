@@ -22,6 +22,9 @@ private struct WorkspaceMenuCommands: Commands {
                 .keyboardShortcut("[", modifiers: [.command, .shift])
         }
         CommandMenu("Bookmarks") {
+            // Source: the bookmarks bar requested in issue #28.
+            Toggle("Bookmarks Bar", isOn: $workspace.bookmarksBarVisible)
+                .keyboardShortcut("b", modifiers: [.command, .shift])
             Button("Saved Searches…") { model.activePanel = .bookmarks }
                 .keyboardShortcut("d", modifiers: .command)
             Divider()

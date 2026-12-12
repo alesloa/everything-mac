@@ -27,7 +27,25 @@ struct SearchField: View {
             .glassSurface(in: Capsule())
             SearchFiltersButton(model: model, workspace: model.workspace)
                 .controlSize(.large)
+            BookmarksBarToggle(workspace: model.workspace)
         }
         .padding(.vertical, 10)
+    }
+}
+
+// Source: the bookmarks bar requested in issue #28 and its current window visibility.
+private struct BookmarksBarToggle: View {
+    @ObservedObject var workspace: SearchWorkspaceController
+
+    var body: some View {
+        Toggle(isOn: $workspace.bookmarksBarVisible) {
+            Image(systemName: workspace.bookmarksBarVisible ? "bookmark.fill" : "bookmark")
+                .foregroundStyle(workspace.bookmarksBarVisible ? Styling.accent : Color.primary)
+                .frame(width: 38, height: 36)
+                .contentShape(Capsule())
+        }
+        .toggleStyle(.button).buttonStyle(.plain)
+        .glassSurface(in: Capsule())
+        .help("Bookmarks Bar").accessibilityLabel("Bookmarks Bar")
     }
 }

@@ -4,11 +4,13 @@ import IndexCore
 struct SearchResultsArea: View {
     @ObservedObject var model: AppModel
     @ObservedObject private var folders: FolderDetailsModel
+    @ObservedObject private var workspace: SearchWorkspaceController
     @StateObject private var treeState = FolderSidebarState()
 
     init(model: AppModel) {
         self.model = model
         _folders = ObservedObject(wrappedValue: model.folderDetails)
+        _workspace = ObservedObject(wrappedValue: model.workspace)
     }
 
     private var totals: FolderSnapshot? {
@@ -21,7 +23,7 @@ struct SearchResultsArea: View {
             if model.folderSidebarVisible {
                 FolderSidebarView(snapshot: folders.snapshot, selectedScope: model.folderSearchScope,
                                   onSelect: { model.setFolderSearchScope($0) }, treeState: treeState)
-                    .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 14))
+                    .background(.thinMaterial)
             }
             VStack(spacing: 0) {
                 if let scope = model.folderSearchScope {
@@ -50,15 +52,23 @@ struct SearchResultsArea: View {
                         onRowSelection: model.selectRows, onRowAction: model.performRows)
                 }
             }.frame(minWidth: 250, maxHeight: .infinity)
-                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
-                .clipShape(RoundedRectangle(cornerRadius: 14))
+                .background(.regularMaterial)
             if model.previewVisible {
                 PreviewPane(records: model.actionRecords, allowsNetwork: model.previewAllowsNetwork)
-                    .frame(minWidth: 220, idealWidth: 320, maxHeight: .infinity, alignment: .topLeading)
-                    .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 14))
+                    .frame(minWidth: allPanesVisible ? 160 : 220, idealWidth: 320, maxHeight: .infinity, alignment: .topLeading)
+                    .background(.thinMaterial)
+            }
+            if workspace.bookmarksBarVisible {
+                BookmarksBar(library: workspace.library, isVisible: $workspace.bookmarksBarVisible)
+                    .background(.thinMaterial)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .onAppear { model.refreshFolderDetailsIfNeeded() }
+    }
+
+    // Allow both sidebars and Preview to fit at the window's 800-point minimum.
+    private var allPanesVisible: Bool {
+        model.folderSidebarVisible && model.previewVisible && workspace.bookmarksBarVisible
     }
 }

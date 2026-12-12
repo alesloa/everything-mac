@@ -166,6 +166,8 @@ public struct SearchWindowState: Codable, Equatable, Identifiable, Sendable {
     public var id: UUID
     public var tabs: [SearchTabState]
     public var selectedTabID: UUID
+    // Window chrome stays put when opening a bookmark. Older archives omit this flag.
+    public var bookmarksBarVisible: Bool?
     // Source: this application's explicit tab limit bounds restored/persisted sessions.
     public static let maximumTabs = 64
 
