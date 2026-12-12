@@ -6,6 +6,7 @@ import IndexCore
 struct WorkspacePersistence {
     @MainActor static func main() async throws {
         try verifyLiteralSearchMigration()
+        try verifyBookmarksBar()
         let suite = "workspace-tests-\(UUID().uuidString)"
         let preferences = UserDefaults(suiteName: suite)!
         defer { preferences.removePersistentDomain(forName: suite) }
@@ -80,6 +81,41 @@ struct WorkspacePersistence {
         precondition(preserved == unreadable)
         precondition(recovered.windows.isEmpty)
         print("PASS: independent tabs/windows, shared saves, isolated prefs, restoration and debounced history")
+    }
+
+    @MainActor private static func verifyBookmarksBar() throws {
+        let suite = "bookmarks-tests-\(UUID().uuidString)"
+        let preferences = UserDefaults(suiteName: suite)!
+        defer { preferences.removePersistentDomain(forName: suite) }
+        let library = WorkspaceLibrary(preferences: preferences)
+        let first = SearchWorkspaceController(library: library)
+        let second = SearchWorkspaceController(library: library)
+        first.activate(defaultState: SearchWorkspaceState(query: "unchanged"))
+        second.activate(defaultState: SearchWorkspaceState())
+        let original = first.window.selectedTab
+        let videos = SavedSearch(name: "Videos", state: SearchWorkspaceState(query: ".mp4"), macroName: "clips")
+        let photos = SavedSearch(name: "Photos", state: SearchWorkspaceState(query: ".png"), isCustomFilter: true)
+        try library.saveSearch(videos)
+        try library.saveSearch(photos)
+        precondition(!first.bookmarksBarVisible)
+        first.bookmarksBarVisible = true
+        precondition(first.bookmarksBarVisible && !second.bookmarksBarVisible)
+        precondition(library.savedSearches(matching: "") == [videos, photos])
+        precondition(library.savedSearches(matching: "VIDEO") == [videos])
+        precondition(library.savedSearches(matching: ".PNG") == [photos])
+        precondition(library.savedSearches(matching: "CLIP") == [videos])
+        precondition(library.savedSearches(matching: "missing").isEmpty)
+        precondition(first.window.selectedTab == original && library.archive.history.isEmpty)
+        first.recordNow(videos.state)
+        _ = first.newTab()
+        precondition(first.bookmarksBarVisible)
+        let reloaded = WorkspaceLibrary(preferences: preferences)
+        let restored = SearchWorkspaceController(library: reloaded, windowID: first.windowID!.uuidString)
+        restored.activate(defaultState: SearchWorkspaceState())
+        precondition(restored.bookmarksBarVisible)
+        restored.bookmarksBarVisible = false
+        precondition(!restored.bookmarksBarVisible && reloaded.archive.savedSearches == [videos, photos])
+        print("PASS: bookmarks filtering and per-window visibility across tabs and restoration")
     }
 
     @MainActor private static func verifyLiteralSearchMigration() throws {

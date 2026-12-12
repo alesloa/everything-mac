@@ -28,6 +28,7 @@ extension AppModel {
     func recordCompletedWorkspaceSearch() { workspace.recordCompleted(workspaceSnapshot) }
 
     func applyWorkspace(_ state: SearchWorkspaceState, search: Bool = true) {
+        openedBookmark = nil
         query = state.query; matchPath = state.matchPath; caseSensitive = state.caseSensitive
         wholeWord = state.wholeWord; fuzzy = state.fuzzy; regex = state.regex
         diacriticInsensitive = state.diacriticInsensitive; matchPrefix = state.matchPrefix; matchSuffix = state.matchSuffix
@@ -89,7 +90,20 @@ extension AppModel {
         try workspace.library.saveSearch(saved); return saved
     }
 
-    func openSavedSearch(_ saved: SavedSearch) { applyWorkspace(saved.state); workspace.recordNow(saved.state) }
+    func openSavedSearch(_ saved: SavedSearch) {
+        applyWorkspace(saved.state)
+        workspace.recordNow(saved.state)
+        openedBookmark = (saved, workspaceSnapshot)
+    }
+
+    func selectedBookmarkID(in matches: [SavedSearch]) -> SavedSearch.ID? {
+        let current = workspaceSnapshot
+        if let openedBookmark, openedBookmark.applied == current {
+            let saved = openedBookmark.saved
+            return matches.first { $0.id == saved.id && $0.state == saved.state }?.id
+        }
+        return matches.first { $0.state == current }?.id
+    }
     func applySavedFilter(_ id: UUID?) {
         var state = workspaceSnapshot; state.customFilterID = id
         applyWorkspace(state)

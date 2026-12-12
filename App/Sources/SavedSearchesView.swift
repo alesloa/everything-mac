@@ -14,11 +14,6 @@ private struct SavedSearchLibraryView: View {
     @State private var selection: UUID?
     @State private var search = ""
 
-    private var searches: [SavedSearch] {
-        library.archive.savedSearches.filter { search.isEmpty || $0.name.localizedCaseInsensitiveContains(search)
-            || $0.state.query.localizedCaseInsensitiveContains(search) || $0.macroName.localizedCaseInsensitiveContains(search) }
-    }
-
     var body: some View {
         VStack(spacing: 12) {
             HStack {
@@ -27,7 +22,7 @@ private struct SavedSearchLibraryView: View {
                     .glassAction(prominent: true)
             }
             List(selection: $selection) {
-                ForEach(searches) { saved in
+                ForEach(library.savedSearches(matching: search)) { saved in
                     VStack(alignment: .leading, spacing: 4) {
                         HStack {
                             Text(saved.name).font(.headline)
@@ -38,10 +33,7 @@ private struct SavedSearchLibraryView: View {
                         Text(saved.state.query).lineLimit(2).foregroundStyle(.secondary)
                     }.padding(.vertical, 4).tag(saved.id)
                         .contextMenu {
-                            Button("Open search") { model.openSavedSearch(saved) }
-                            Button("Edit") { editing = saved }
-                            if saved.isCustomFilter { Button("Apply as filter") { model.applySavedFilter(saved.id) } }
-                            Button("Delete", role: .destructive) { library.deleteSearch(saved.id) }
+                            SavedSearchActions(model: model, saved: saved, editing: $editing)
                         }
                         .onTapGesture(count: 2) { model.openSavedSearch(saved) }
                 }
@@ -62,7 +54,20 @@ private struct SavedSearchLibraryView: View {
     private var selected: SavedSearch? { library.archive.savedSearches.first { $0.id == selection } }
 }
 
-private struct SavedSearchEditor: View {
+struct SavedSearchActions: View {
+    let model: AppModel
+    let saved: SavedSearch
+    @Binding var editing: SavedSearch?
+
+    var body: some View {
+        Button("Open search") { model.openSavedSearch(saved) }
+        Button("Edit") { editing = saved }
+        if saved.isCustomFilter { Button("Apply as filter") { model.applySavedFilter(saved.id) } }
+        Button("Delete", role: .destructive) { model.workspace.library.deleteSearch(saved.id) }
+    }
+}
+
+struct SavedSearchEditor: View {
     @Environment(\.dismiss) private var dismiss
     @ObservedObject var library: WorkspaceLibrary
     @State private var saved: SavedSearch

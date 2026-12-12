@@ -97,10 +97,29 @@ private actor FolderPreparationGate {
         model.previewVisible = true
         try await settle(view)
         try checkLayout(in: view, thumbnails: false, state: "empty preview panel")
+        let bookmark = try model.saveCurrentSearch(name: "Fixture")
+        model.workspace.bookmarksBarVisible = true
+        window.setContentSize(NSSize(width: 800, height: 500))
+        try await settle(view)
+        try checkLayout(in: view, thumbnails: false, state: "folders, preview and bookmarks at minimum size")
+        let split = descendants(of: view).compactMap { $0 as? NSSplitView }.first
+        try require(split?.arrangedSubviews.count == 4 && split?.arrangedSubviews.last?.frame.width ?? 0 > 0,
+                    "Bookmarks were not visible alongside folders, results and preview")
+        try require(model.query == "item.txt" && model.totalMatches == 1, "Showing bookmarks changed the search")
         model.previewVisible = false
         model.thumbnailView = true
         try await settle(view)
-        try checkLayout(in: view, thumbnails: true, state: "thumbnail results")
+        try checkLayout(in: view, thumbnails: true, state: "thumbnail results with bookmarks")
+        model.openSavedSearch(bookmark)
+        try await waitUntil { model.totalMatches == 1 }
+        try await settle(view)
+        try require(model.workspace.bookmarksBarVisible && model.previewVisible && !model.thumbnailView,
+                    "Opening a bookmark lost the bar or failed to restore the saved view")
+        try checkLayout(in: view, thumbnails: false, state: "restored bookmark")
+        model.workspace.bookmarksBarVisible = false
+        window.setContentSize(NSSize(width: 1296, height: 780))
+        model.previewVisible = false
+        model.thumbnailView = true
         model.query = "missing"
         await model.runSearch()
         try await settle(view)
@@ -131,6 +150,15 @@ private actor FolderPreparationGate {
         try require(scroll.bounds.height >= view.bounds.height * 0.65,
                     "Results collapsed to \(scroll.bounds.height) points in \(state), window \(view.bounds.height)")
         try require(topGap < 80, "Search toolbar moved \(topGap) points from the window top in \(state)")
+        let results = scroll.convert(scroll.bounds, to: view)
+        let footer = view.isFlipped ? view.bounds.maxY - results.maxY : results.minY - view.bounds.minY
+        try require(footer <= 32, "Extra space below the results in \(state): \(footer) points")
+        if !thumbnails, scroll.scrollerStyle == .legacy {
+            for scroller in [scroll.horizontalScroller, scroll.verticalScroller].compactMap({ $0 }) where !scroller.isHidden {
+                try require(!scroll.contentView.frame.intersects(scroller.frame),
+                            "Table rows extend under an always-visible scrollbar in \(state)")
+            }
+        }
     }
 
     @MainActor private static func descendants(of root: NSView) -> [NSView] {

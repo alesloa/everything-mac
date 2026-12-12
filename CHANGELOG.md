@@ -4,6 +4,18 @@ All notable changes to EverythingMac are recorded here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html) (`MAJOR.MINOR.PATCH`).
 
+## [0.7.0] - 2026-12-12
+
+### Added
+- Open the new right-hand bookmarks bar with **Shift-Command-B** or the bookmark button next to **Filters**. Search saved bookmarks by name, query, or macro. Click one to run it, or press **Return** to open the first match.
+- Save the current search with **+**. Right-click a bookmark to edit or delete it. Each restored window remembers whether its bar was open.
+
+### Changed
+- Updated the app icon and added Liquid Glass controls on macOS 26 and later.
+
+### Fixed
+- Removed the gap above the status bar and stopped file names from showing through always-visible scrollbars.
+
 ## [0.6.3] - 2026-10-27
 
 ### Fixed
@@ -160,6 +172,7 @@ All notable changes to EverythingMac are recorded here. The format is based on
 ### Added
 - First public release. Instant filename and folder search across every mounted volume, updating as you type. FSEvents-backed live index, a binary on-disk cache for instant restarts, and right-click actions (Open, Open With, Reveal in Finder, Copy Path/Name, Move to Trash).
 
+[0.7.0]: https://github.com/alesloa/everything-mac/compare/v0.6.3...v0.7.0
 [0.6.1]: https://github.com/alesloa/everything-mac/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/alesloa/everything-mac/compare/v0.5.4...v0.6.0
 [0.5.4]: https://github.com/alesloa/everything-mac/compare/v0.5.3...v0.5.4

@@ -37,7 +37,7 @@ struct StatusBar: View {
             }
         }
         .font(.system(size: 11)).foregroundStyle(.secondary)
-        .padding(.horizontal, 12).padding(.vertical, 6)
-        .glassSurface(in: Capsule())
+        .padding(.horizontal, 14).padding(.vertical, 7)
+        .background(.bar)
     }
 }

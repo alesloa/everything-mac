@@ -24,15 +24,17 @@ struct ContentView: View {
                 }
                 .padding(8)
                 .glassSurface(in: RoundedRectangle(cornerRadius: 12))
-                .padding(.top, 8)
+                .padding(.top, 8).padding(.horizontal, 12)
             }
             SearchField(text: $model.query, focused: $searchFocused, onChange: { model.queryChanged() }, model: model)
-            WorkspaceTabBar()
+                .padding(.horizontal, 12)
+            WorkspaceTabBar().padding(.horizontal, 12)
             if let error = model.searchError {
                 // Source: Query.validationError for the entered query.
                 Text(error).foregroundStyle(.red).textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading).padding(8)
             }
+            Divider()
             SearchResultsArea(model: model)
             if model.selectionLoading {
                 // Source: the running task resolves the complete selected row ranges.
@@ -49,13 +51,11 @@ struct ContentView: View {
                     Button("Cancel") { ResultActions.state.cancel() }
                 }.padding(8)
             }
+            Divider()
             StatusBar(total: model.total, scanning: model.scanning,
                       shares: model.shares, matches: model.totalMatches, ordering: model.resultOrdering,
                       selected: model.selectionCount)
-                .padding(.top, 8)
         }
-        .padding(.horizontal, 12)
-        .padding(.bottom, 10)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .onAppear { searchFocused = true }
         .onChange(of: model.focusSearchSignal) { searchFocused = true }

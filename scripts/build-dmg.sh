@@ -15,14 +15,14 @@ case "$RELEASE_MODE" in
   *) printf 'Unknown release mode: %s\n' "$RELEASE_MODE" >&2; exit 2 ;;
 esac
 
-# Separate native SwiftPM builds preserve macOS 14 deployment for both slices.
+# The Swift Build default shares a product path across triples. Keep the native
+# per-architecture paths so the second build cannot overwrite the first slice.
 RELEASE_MCP_INPUTS=()
 for RELEASE_ARCH in arm64 x86_64; do
-    swift build --scratch-path "$RELEASE_WORK/SwiftPM" \
-      --triple "$RELEASE_ARCH-apple-macosx14.0" -c release \
-      --force-resolved-versions --product everything-mcp
-    RELEASE_BIN_DIR="$(swift build --scratch-path "$RELEASE_WORK/SwiftPM" \
-      --triple "$RELEASE_ARCH-apple-macosx14.0" -c release --show-bin-path)"
+    RELEASE_SWIFT_ARGS=(--build-system native --scratch-path "$RELEASE_WORK/SwiftPM"
+      --triple "$RELEASE_ARCH-apple-macosx14.0" -c release)
+    swift build "${RELEASE_SWIFT_ARGS[@]}" --force-resolved-versions --product everything-mcp
+    RELEASE_BIN_DIR="$(swift build "${RELEASE_SWIFT_ARGS[@]}" --show-bin-path)"
     RELEASE_MCP_INPUTS+=("$RELEASE_BIN_DIR/everything-mcp")
 done
 
@@ -41,7 +41,9 @@ python3 ../scripts/bundle-mcp-licenses.py "$RELEASE_WORK/SwiftPM/checkouts" \
   "$RELEASE_APP/Contents/Resources/MCP-Licenses"
 
 for RELEASE_EXECUTABLE in EverythingMac everything-mcp; do
-    lipo "$RELEASE_APP/Contents/MacOS/$RELEASE_EXECUTABLE" -verify_arch arm64 x86_64
+    for RELEASE_ARCH in arm64 x86_64; do
+        lipo "$RELEASE_APP/Contents/MacOS/$RELEASE_EXECUTABLE" -verify_arch "$RELEASE_ARCH"
+    done
 done
 RELEASE_MCP_VERSION="$("$RELEASE_APP/Contents/MacOS/everything-mcp" --version)"
 if [[ "$RELEASE_MCP_VERSION" != "$RELEASE_VERSION" ]]; then

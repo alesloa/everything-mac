@@ -22,6 +22,14 @@ final class SearchWorkspaceController: ObservableObject {
     var canGoBack: Bool { window.selectedTab.canGoBack }
     var canGoForward: Bool { window.selectedTab.canGoForward }
     var canAddTab: Bool { window.tabs.count < SearchWindowState.maximumTabs }
+    var bookmarksBarVisible: Bool {
+        get { window.bookmarksBarVisible ?? false }
+        set {
+            var window = window
+            window.bookmarksBarVisible = newValue
+            library.updateWindow(window)
+        }
+    }
 
     func observeSavedSearches(_ onChange: @escaping @MainActor () -> Void) {
         savedSearchSubscription = library.$archive.map(\.savedSearches).removeDuplicates().dropFirst()

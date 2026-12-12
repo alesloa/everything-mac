@@ -92,6 +92,16 @@ import IndexCore
             $0.selectedTab.state.folderScopePath == "/" && $0.selectedTab.state.indexedFolderTotals == true
         })
 
+        let legacy = SavedSearch(name: "Old search", state: SearchWorkspaceState(query: "first"))
+        let duplicate = SavedSearch(name: "Same query", state: legacy.state)
+        let matches = [legacy, duplicate]
+        first.openSavedSearch(duplicate)
+        check(first.selectedBookmarkID(in: matches) == duplicate.id, "Highlighted the wrong legacy bookmark")
+        check(first.selectedBookmarkID(in: [legacy]) == nil, "Highlighted a filtered-out bookmark")
+        first.query = "second"
+        check(first.selectedBookmarkID(in: matches) == nil, "Editing the query left a stale bookmark selected")
+        first.query = "first"
+
         // Each refresh rebuilds folder totals and repeats every window's search,
         // so steady disk churn refreshes at most every 3 seconds.
         let revision = background.indexRevision

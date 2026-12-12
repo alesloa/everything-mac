@@ -85,6 +85,14 @@ final class WorkspaceLibrary: ObservableObject {
         flush()
     }
 
+    func savedSearches(matching text: String) -> [SavedSearch] {
+        guard !text.isEmpty else { return archive.savedSearches }
+        return archive.savedSearches.filter {
+            $0.name.localizedCaseInsensitiveContains(text) || $0.state.query.localizedCaseInsensitiveContains(text)
+                || $0.macroName.localizedCaseInsensitiveContains(text)
+        }
+    }
+
     func saveSearch(_ saved: SavedSearch) throws {
         let name = saved.macroName.trimmingCharacters(in: .whitespacesAndNewlines)
         if !name.isEmpty {

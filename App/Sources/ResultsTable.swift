@@ -72,7 +72,7 @@ struct ResultsTable: NSViewRepresentable {
         add("Move to Trash", #selector(Coordinator.ctxTrash))
         table.menu = menu
 
-        let scroll = NSScrollView()
+        let scroll = ResultsScrollView()
         scroll.documentView = table
         if #available(macOS 26.0, *) {
             scroll.drawsBackground = false
@@ -81,6 +81,7 @@ struct ResultsTable: NSViewRepresentable {
         }
         scroll.hasVerticalScroller = true
         scroll.hasHorizontalScroller = true
+        scroll.autohidesScrollers = true
         context.coordinator.table = table
         context.coordinator.observe(scroll.contentView)
         return scroll
@@ -423,6 +424,34 @@ struct ResultsTable: NSViewRepresentable {
         }
 
         static let df: DateFormatter = { let f = DateFormatter(); f.dateStyle = .medium; f.timeStyle = .short; return f }()
+    }
+}
+
+// macOS can extend the document behind the always-visible scrollers. Keep the
+// table clipped to their inner edges, leaving transient overlay scrollers alone.
+private final class ResultsScrollView: NSScrollView {
+    override func tile() {
+        super.tile()
+        guard scrollerStyle == .legacy else { return }
+        var frame = contentView.frame
+        var insets = contentView.contentInsets
+        if let horizontalScroller, !horizontalScroller.isHidden, frame.intersects(horizontalScroller.frame) {
+            frame.size.height -= frame.intersection(horizontalScroller.frame).height
+            insets.bottom = 0
+        }
+        if let verticalScroller, !verticalScroller.isHidden, frame.intersects(verticalScroller.frame) {
+            let width = frame.intersection(verticalScroller.frame).width
+            frame.size.width -= width
+            if verticalScroller.frame.minX <= frame.minX {
+                frame.origin.x += width
+                insets.left = 0
+            } else {
+                insets.right = 0
+            }
+        }
+        guard frame != contentView.frame else { return }
+        contentView.frame = frame
+        contentView.contentInsets = insets
     }
 }
 
