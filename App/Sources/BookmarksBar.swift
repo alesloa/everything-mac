@@ -9,19 +9,16 @@ struct BookmarksBar: View {
     @Binding var isVisible: Bool
     @State private var search = ""
     @State private var editing: SavedSearch?
-    @State private var openedID: SavedSearch.ID?
 
     var body: some View {
         let matches = library.savedSearches(matching: search)
-        let current = model.workspaceSnapshot
-        let selectedID = matches.first { $0.id == openedID && $0.state == current }?.id
-            ?? matches.first { $0.state == current }?.id
+        let selectedID = model.selectedBookmarkID(in: matches)
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 10) {
                 Text("Bookmarks").font(.headline)
                 Spacer()
                 Button("Save current search", systemImage: "plus") {
-                    editing = SavedSearch(name: current.query, state: current)
+                    editing = SavedSearch(name: model.query, state: model.workspaceSnapshot)
                 }.help("Save current search")
                 Button("Close", systemImage: "xmark") {
                     isVisible = false
@@ -34,7 +31,7 @@ struct BookmarksBar: View {
                 Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
                 TextField("Search bookmarks", text: $search)
                     .textFieldStyle(.plain)
-                    .onSubmit { if let first = matches.first { open(first) } }
+                    .onSubmit { if let first = matches.first { model.openSavedSearch(first) } }
                 if !search.isEmpty {
                     // Source: the clear control in SearchField, scoped to this filter.
                     Button("Clear search", systemImage: "xmark.circle.fill") { search = "" }
@@ -67,7 +64,7 @@ struct BookmarksBar: View {
     }
 
     private func bookmark(_ saved: SavedSearch, selected: Bool) -> some View {
-        Button { open(saved) } label: {
+        Button { model.openSavedSearch(saved) } label: {
             HStack(spacing: 8) {
                 Image(systemName: saved.isCustomFilter ? "line.3.horizontal.decrease.circle" : "bookmark")
                     .foregroundStyle(Styling.accent).frame(width: 16)
@@ -83,10 +80,5 @@ struct BookmarksBar: View {
         .help(saved.state.query.isEmpty || saved.name == saved.state.query
               ? saved.name : saved.name + "\n" + saved.state.query)
         .contextMenu { SavedSearchActions(model: model, saved: saved, editing: $editing) }
-    }
-
-    private func open(_ saved: SavedSearch) {
-        openedID = saved.id
-        model.openSavedSearch(saved)
     }
 }

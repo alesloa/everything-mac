@@ -71,6 +71,8 @@ final class AppModel: ObservableObject {
     }
     @Published var searchError: String?
     @Published var activePanel: AppFeaturePanel?
+    // Older bookmarks may omit options that applyWorkspace fills in on opening.
+    var openedBookmark: (saved: SavedSearch, applied: SearchWorkspaceState)?
     @Published var previewVisible = false
     @Published var thumbnailView = false
     @Published var previewAllowsNetwork = false
