@@ -66,6 +66,12 @@ swift test -c release
 ./scripts/test-app-safety.sh
 ```
 
+The app keeps FSEvents and search active on both power sources. As a fallback
+for missed events, it checks Desktop, Documents and Downloads every 2 seconds
+on AC power and every 60 seconds on battery. It saves a changed index every
+10 minutes on AC power and every hour on battery. Automatic network refreshes
+use that schedule. Manual refreshes, rebuilds and normal quit still save directly.
+
 The native app checks exercise selection and context-menu targets through live
 refreshes, overlapping rebuild cancellation, file operations and guarded undo,
 quoted TSV export, and preservation of known network files after incomplete

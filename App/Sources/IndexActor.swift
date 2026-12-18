@@ -30,8 +30,10 @@ actor IndexActor {
     nonisolated let searchIndex = SearchIndex()
     nonisolated private let activityJournal: IndexActivityJournal
     private var activityShareRoots: [String: String] = [:]
-    private let cacheWriter = IndexCacheWriter()
+    private let cacheWriter: IndexCacheWriter
     private var cacheRevision: UInt64 = 0
+    private var savedStoreRevision: UInt64?
+    private lazy var cacheDirectory = cacheLocation().deletingLastPathComponent().path
     private var compactionID: UUID?
     private var storeGeneration: UInt64 = 0
     private var storeFingerprint: UInt64?
@@ -60,7 +62,8 @@ actor IndexActor {
     // Keep physical workers counted until they actually return: cancelling a
     // blocked smbfs syscall cannot interrupt it, and must not spawn more walkers.
     private var shareWorkers: [String: UUID] = [:]
-    private var pendingShareRefresh: Set<String> = []
+    private enum RefreshReason { case automatic, manual }
+    private var pendingShareRefresh: [String: RefreshReason] = [:]
     private var observedShareMountPaths: [String: String] = [:]
     private var shareLastAttempt: [String: Date] = [:]
     private var shareLastRefresh: [String: Date] = [:]
@@ -80,7 +83,7 @@ actor IndexActor {
     private let refreshClock: @Sendable () -> Date
 
     init(rules configuredRules: ExcludeRules? = nil, preferencesSuiteName: String? = nil,
-         cacheURL: URL? = nil, diskScanner: DiskScanner? = nil,
+         cacheURL: URL? = nil, cacheWriter: IndexCacheWriter = IndexCacheWriter(), diskScanner: DiskScanner? = nil,
          streamingDiskScanner: StreamingDiskScanner? = nil,
          shareScanner: ShareScanner? = nil,
          networkMounts: @escaping @Sendable () -> [MountTable.Mount] = { MountTable.networkMounts() },
@@ -92,6 +95,7 @@ actor IndexActor {
         let preferences = preferencesSuiteName.flatMap(UserDefaults.init(suiteName:)) ?? .standard
         self.preferences = preferences
         configuredCacheURL = cacheURL
+        self.cacheWriter = cacheWriter
         if let streamingDiskScanner { self.diskScanner = streamingDiskScanner }
         else if let diskScanner {
             self.diskScanner = { rules, cancelled, progress, _ in diskScanner(rules, cancelled, progress) }
@@ -347,6 +351,7 @@ actor IndexActor {
         previousReplayCheckpointBlocked = nil
         store = newStore
         storeGeneration &+= 1
+        savedStoreRevision = nil
         lastEventID = scanEventID
         storeFingerprint = fingerprint
         storeRules = rules
@@ -420,6 +425,8 @@ actor IndexActor {
            loaded.count > 0, savedFingerprint == fingerprint,
            !Self.isContaminated(loaded) {
             store = loaded
+            storeGeneration &+= 1
+            savedStoreRevision = loaded.revision
             lastEventID = evid
             storeFingerprint = savedFingerprint
             storeRules = rules
@@ -445,7 +452,7 @@ actor IndexActor {
             let source = share.source
             guard let mount = mounts.first(where: { $0.source == source }) else {
                 retireShareScan(source)
-                pendingShareRefresh.remove(source)
+                pendingShareRefresh[source] = nil
                 observedShareMountPaths[source] = nil
                 continue
             }
@@ -456,7 +463,9 @@ actor IndexActor {
             guard !policy.paused else { continue }
             let elapsed = shareLastAttempt[source].map { now.timeIntervalSince($0) }
             let due = elapsed.map { $0 < 0 || $0 >= policy.interval } ?? true
-            if (moved || due), shareScanIDs[source] == nil { pendingShareRefresh.insert(source) }
+            if (moved || due), shareScanIDs[source] == nil, pendingShareRefresh[source] == nil {
+                pendingShareRefresh[source] = .automatic
+            }
         }
         dispatchShareRefreshes(mounts: mounts, now: now)
         publishShareStatus()
@@ -475,9 +484,9 @@ actor IndexActor {
         }
         if policy.paused {
             retireShareScan(share.source)
-            pendingShareRefresh.remove(share.source)
+            pendingShareRefresh[share.source] = nil
         } else if previous.paused {
-            pendingShareRefresh.insert(share.source)
+            pendingShareRefresh[share.source] = .manual
         }
         checkNetworkShares()
     }
@@ -488,14 +497,14 @@ actor IndexActor {
         guard rebuildID == nil, rules.networkShares.contains(where: { $0.source == share.source }),
               shareScanIDs[share.source] == nil,
               networkMounts().contains(where: { $0.source == share.source }) else { return }
-        pendingShareRefresh.insert(share.source)
+        pendingShareRefresh[share.source] = .manual
         dispatchShareRefreshes(mounts: networkMounts(), now: refreshClock())
         publishShareStatus()
     }
 
     func cancelShareRefresh(_ share: NetworkShare) {
         retireShareScan(share.source)
-        pendingShareRefresh.remove(share.source)
+        pendingShareRefresh[share.source] = nil
         shareLastAttempt[share.source] = refreshClock()
         publishShareStatus()
     }
@@ -512,14 +521,14 @@ actor IndexActor {
 
     private func dispatchShareRefreshes(mounts: [MountTable.Mount], now: Date) {
         guard rebuildID == nil else { return }
-        for share in rules.networkShares where pendingShareRefresh.contains(share.source) {
+        for share in rules.networkShares {
             guard shareWorkers.count < Self.maximumConcurrentShareScans else { break }
             guard shareWorkers[share.source] == nil,
-                  let mount = mounts.first(where: { $0.source == share.source }) else { continue }
-            pendingShareRefresh.remove(share.source)
+                  let mount = mounts.first(where: { $0.source == share.source }),
+                  let reason = pendingShareRefresh.removeValue(forKey: share.source) else { continue }
             shareLastAttempt[share.source] = now
             observedShareMountPaths[share.source] = mount.path
-            scanShare(share, at: mount.path)
+            scanShare(share, at: mount.path, reason: reason)
         }
     }
 
@@ -551,7 +560,7 @@ actor IndexActor {
         if mounted { checkNetworkShares() }
     }
 
-    private func scanShare(_ share: NetworkShare, at mountPath: String) {
+    private func scanShare(_ share: NetworkShare, at mountPath: String, reason: RefreshReason) {
         let scanID = UUID()
         let cancellation = IndexScanCancellation()
         shareWorkers[share.source] = scanID
@@ -567,7 +576,7 @@ actor IndexActor {
                     Task { await self.shareScanProgress(share.source, scanID: scanID, count: count) }
                 }
             }.value
-            self.finishShareScan(share, scanID: scanID, at: mountPath, with: sub)
+            self.finishShareScan(share, scanID: scanID, at: mountPath, with: sub, reason: reason)
         }
     }
 
@@ -580,7 +589,8 @@ actor IndexActor {
 
     // A share that vanished mid-scan yields a truncated tree: keep the previous
     // entries instead. A share removed from the rules while scanning is dropped.
-    private func finishShareScan(_ share: NetworkShare, scanID: UUID, at mountPath: String, with sub: FileStore) {
+    private func finishShareScan(_ share: NetworkShare, scanID: UUID, at mountPath: String, with sub: FileStore,
+                                 reason: RefreshReason) {
         // A rebuild or rule change invalidates the old scan. Its completion and
         // progress must never overwrite a newer scan or reintroduce excluded files.
         guard shareWorkers[share.source] == scanID else { return }
@@ -616,7 +626,8 @@ actor IndexActor {
         shareLastRefresh[share.source] = refreshClock()
         activityJournal.finishScan(id: scanID, outcome: .scanCompleted, count: sub.count)
         publishStore()
-        Task { await flush() }
+        // Automatic refreshes use the periodic or exit save.
+        if reason == .manual { Task { await flush() } }
     }
 
     func networkShareStatuses() -> [NetworkShareStatus] {
@@ -627,7 +638,7 @@ actor IndexActor {
                 mountPath: mounts.first { $0.source == share.source }?.path,
                 scanning: scanningShares[share.source] != nil,
                 count: scanningShares[share.source] ?? shareCounts[share.source] ?? 0,
-                paused: policy.paused, queued: pendingShareRefresh.contains(share.source),
+                paused: policy.paused, queued: pendingShareRefresh[share.source] != nil,
                 lastRefreshed: shareLastRefresh[share.source], refreshInterval: policy.interval)
         }
     }
@@ -803,7 +814,12 @@ actor IndexActor {
                         pendingEventID = max(pendingEventID, eventID)
                         return
                     }
-                    if LiveMonitor.reconcileLevel(directory: dir, in: &store, rules: liveRules, volID: 1,
+                    var directoryRules = liveRules
+                    if dir == cacheDirectory {
+                        // A slow atomic save may still be streaming when its directory event arrives.
+                        directoryRules.excludeFilePatterns.append(".index-????????-????-????-????-????????????.tmp")
+                    }
+                    if LiveMonitor.reconcileLevel(directory: dir, in: &store, rules: directoryRules, volID: 1,
                                                   descend: descend, newlyIndexedDirs: &newlyIndexed,
                                                   pushChildDirsTo: &stack, observe: recordObservation) { changed = true }
                     processed += 1
@@ -855,10 +871,14 @@ actor IndexActor {
     }
 
     // Persist on a separate writer with the last fully reconciled event id.
-    func flush() async {
+    func flush(ifChanged: Bool = false) async {
         // Quitting permission onboarding must not create an empty cache that
         // masquerades as a completed first scan on the next launch.
         guard store.count > 0, let fingerprint = storeFingerprint else { return }
+        // FileStore revisions count structural edits, not notifications or UI publications.
+        // Explicit saves (including quit) also persist checkpoint-only progress.
+        let generation = storeGeneration, revision = store.revision
+        if ifChanged && (Task.isCancelled || savedStoreRevision == revision) { return }
         // Keep the last safely applied checkpoint; the current system event id
         // can include directories still waiting in our coalesced event queue.
         cacheRevision &+= 1
@@ -867,6 +887,9 @@ actor IndexActor {
         do {
             let saved = try await cacheWriter.save(store.storageSnapshot(), to: url, lastEventID: lastEventID,
                                                    rulesFingerprint: fingerprint, revision: cacheRevision)
+            if saved, generation == storeGeneration, revision == store.revision {
+                savedStoreRevision = revision
+            }
             let metadata = saved ? Self.cacheMetadata(url) : (nil, nil)
             activityJournal.recordCache(saved ? .cacheSaved : .cacheSaveSuperseded, path: url.path,
                                          byteCount: metadata.0, modifiedAt: metadata.1)

@@ -84,9 +84,31 @@ private final class ShareFixture: @unchecked Sendable {
             preferences.removePersistentDomain(forName: suite)
             try? FileManager.default.removeItem(at: base)
         }
+        verifyShareComparison()
         try await verifyScheduledRefresh(base: base, suite: suite)
         try await verifyWorkerBound(base: base, suite: suite)
         print("PASS: mounted-share edits refresh without blocking search; pause/cancel/offline/stale results preserve snapshots and worker bounds")
+    }
+
+    private static func verifyShareComparison() {
+        let share = NetworkShare(source: "//fixture/share", name: "share")
+        var store = rootStore("/fixture")
+        func refresh(_ names: [String], size: UInt64 = 1) {
+            var sub = rootStore("/fixture/share")
+            for name in names {
+                sub.append(name: name, parent: sub.rootID, size: size, mtime: 1, isDir: false, volID: share.volID)
+            }
+            require(ShareIndexMutation.replace(share, at: "/fixture/share", with: sub, in: &store))
+        }
+        refresh(["a", "b"])
+        let initial = store.revision
+        refresh(["b", "a"])
+        require(store.revision == initial, "Enumeration order changed the index")
+        refresh(["b", "a"], size: 2)
+        require(store.revision != initial, "Changed metadata was ignored")
+        let local = store.append(name: "share", parent: store.rootID, size: 0, mtime: 0, isDir: true, volID: 1)
+        refresh(["b", "a"], size: 2)
+        require(!store.isLive(local), "An identical share hid a stale local mount point")
     }
 
     private static func verifyScheduledRefresh(base: URL, suite: String) async throws {
@@ -113,6 +135,8 @@ private final class ShareFixture: @unchecked Sendable {
         require(await hits(index, "old.txt").count == 1)
         require(await index.networkShareStatuses()[0].lastRefreshed == fixture.date)
 
+        await index.flush()
+        index.clearActivity()
         try FileManager.default.removeItem(at: oldFile)
         let newFile = directory.appendingPathComponent("new.txt")
         try Data([2, 3]).write(to: newFile)
@@ -124,6 +148,13 @@ private final class ShareFixture: @unchecked Sendable {
         try await waitUntil { await settled(index) && fixture.callCount == 2 }
         require(await hits(index, "old.txt").isEmpty)
         require(await hits(index, "new.txt").count == 1)
+        require(!index.activitySnapshot().events.contains { $0.kind == .cacheSaveStarted },
+                "Automatic refresh bypassed the power-aware timer")
+
+        await index.flush(ifChanged: true)
+        require(index.activitySnapshot().cache.lastOperation == .cacheSaved)
+        func saves() -> Int { index.activitySnapshot().events.filter { $0.kind == .cacheSaved }.count }
+        let saved = saves()
 
         let paused = NetworkShareRefreshPolicy(paused: true, interval: 60)
         await index.setShareRefreshPolicy(paused, for: share)
@@ -134,6 +165,7 @@ private final class ShareFixture: @unchecked Sendable {
         require(await restored.currentShareRefreshPolicy(for: share) == paused)
         await index.refreshShare(share)
         try await waitUntil { await settled(index) && fixture.callCount == 3 }
+        try await waitUntil { saves() == saved + 1 }
         require(await index.networkShareStatuses()[0].paused)
         await index.setShareRefreshPolicy(NetworkShareRefreshPolicy(interval: 60), for: share)
         try await waitUntil { await settled(index) && fixture.callCount == 4 }
@@ -200,6 +232,7 @@ private final class ShareFixture: @unchecked Sendable {
         try FileManager.default.moveItem(at: directory, to: moved)
         try FileManager.default.removeItem(at: moved.appendingPathComponent("new.txt"))
         try Data([4]).write(to: moved.appendingPathComponent("remounted.txt"))
+        let beforeRemount = saves()
         fixture.setMounts([mount(moved.path)])
         await index.setShareRefreshPolicy(NetworkShareRefreshPolicy(interval: 60), for: share)
         require(fixture.callCount == 9)
@@ -209,11 +242,16 @@ private final class ShareFixture: @unchecked Sendable {
         require(remounted.count == 1 && remounted[0].path == moved.appendingPathComponent("remounted.txt").path)
         require(await hits(index, "new.txt").isEmpty, "Stale completion overwrote remounted-share results")
         let successful = await index.networkShareStatuses()[0].lastRefreshed
+        try await waitUntil { saves() == beforeRemount + 1 }
+        index.clearActivity()
         fixture.advance(-120)
         await index.checkNetworkShares()
         try await waitUntil { await settled(index) && fixture.callCount == 11 }
         require(await index.networkShareStatuses()[0].lastRefreshed != successful,
                      "A backwards wall-clock adjustment suppressed scheduled refresh indefinitely")
+        await index.flush(ifChanged: true)
+        require(!index.activitySnapshot().events.contains { $0.kind == .cacheSaveStarted },
+                "An identical share snapshot made the cache dirty")
     }
 
     private static func verifyWorkerBound(base: URL, suite: String) async throws {
