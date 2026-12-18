@@ -44,6 +44,30 @@ enum ShareIndexMutation {
         }
     }
 
+    // Parallel walks can enumerate the same files in different orders. Compare
+    // siblings by raw name so an unchanged refresh leaves the store revision alone.
+    private static func matches(_ sub: FileStore, in store: FileStore, at root: UInt32, volume: UInt32) -> Bool {
+        var stack = [(root, sub.rootID)]
+        var visited = 0
+        while let (old, new) = stack.popLast() {
+            guard store.volID(of: old) == volume, store.isDir(of: old) == sub.isDir(of: new),
+                  store.size(of: old) == sub.size(of: new), store.mtime(of: old) == sub.mtime(of: new)
+            else { return false }
+            visited += 1
+            guard sub.isDir(of: new) else { continue }
+            let children = store.childIDs(of: old)
+            var byName: [ArraySlice<UInt8>: UInt32] = [:]
+            for id in children { byName[store.nameBytesSlice(of: id)] = id }
+            guard byName.count == children.count else { return false }
+            for id in sub.childIDs(of: new) {
+                guard let prior = byName.removeValue(forKey: sub.nameBytesSlice(of: id)) else { return false }
+                stack.append((prior, id))
+            }
+            guard byName.isEmpty else { return false }
+        }
+        return visited == sub.count
+    }
+
     static func replace(_ share: NetworkShare, at mountPath: String, with sub: FileStore,
                         in store: inout FileStore) -> Bool {
         guard sub.count > 0, sub.scanCompleted,
@@ -54,13 +78,11 @@ enum ShareIndexMutation {
         // The caller verified this source is mounted here. Its complete snapshot
         // replaces any cached subtree at that path, including an old local node.
         let rootName = (mountPath as NSString).lastPathComponent
-        if parent == FileStore.noParent {
-            if let id = store.idForDirPath(mountPath) { store.markSubtreeDeleted(id) }
-        } else {
-            for id in store.childIDs(of: parent) where store.name(of: id).utf8.elementsEqual(rootName.utf8) {
-                store.markSubtreeDeleted(id)
-            }
-        }
+        let roots = parent == FileStore.noParent
+            ? [store.idForDirPath(mountPath)].compactMap { $0 }
+            : store.childIDs(of: parent).filter { store.name(of: $0).utf8.elementsEqual(rootName.utf8) }
+        if roots.count == 1, matches(sub, in: store, at: roots[0], volume: share.volID) { return true }
+        for id in roots { store.markSubtreeDeleted(id) }
         store.markDeleted(volID: share.volID)
         store.merge(sub, asChildOf: parent, volID: share.volID)
         return true

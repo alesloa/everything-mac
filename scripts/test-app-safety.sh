@@ -11,6 +11,7 @@ while IFS= read -r app_test_input; do
     fi
 done < <(rg --files App/Sources -g '*.swift' | sort)
 app_test_sources=(Tests/AppIntegrationTests/AppSafety.swift
+    Tests/AppIntegrationTests/PowerTimers.swift
     Tests/AppIntegrationTests/ScanLifecycle.swift Tests/AppIntegrationTests/TableSafety.swift
     Tests/AppIntegrationTests/WindowIsolation.swift Tests/AppIntegrationTests/SidebarLayout.swift
     Tests/AppIntegrationTests/FolderMultiselect.swift Tests/AppIntegrationTests/FolderSidebarRefresh.swift)
