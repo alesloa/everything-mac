@@ -2,6 +2,8 @@ import SwiftUI
 import AppKit
 import IndexCore
 import Combine
+import IOKit.ps
+import notify
 
 @MainActor
 final class AppModel: ObservableObject {
@@ -132,6 +134,8 @@ final class AppModel: ObservableObject {
     private var lastLiveRefresh: ContinuousClock.Instant?
     private var flushTimer: Task<Void, Never>?
     private var cloudSweepTimer: Task<Void, Never>?
+    private var powerToken: Int32 = -1
+    private var onACPower: Bool?
     private var fdaPollTask: Task<Void, Never>?
     private var shareCheckTimer: Task<Void, Never>?
     private var bootstrapped = false
@@ -261,15 +265,21 @@ final class AppModel: ObservableObject {
                 indexDidChange()
                 await runSearch()
             }
-            startFlushTimer()
-            startCloudSweep()
+            let status = notify_register_dispatch(kIOPSNotifyPowerSource, &powerToken, .main) { [weak self] _ in
+                Task { @MainActor in self?.refreshPowerSource() }
+            }
+            if status != NOTIFY_STATUS_OK { powerToken = -1 }
+            refreshPowerSource()
             startShareCheck()
         }
         // A sleep is when a NAS connection is most likely lost: reconnect on wake.
         NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
             guard let self else { return }
-            Task { await self.index.reconnectShares() }
+            Task { @MainActor in
+                if self.onACPower != nil { self.refreshPowerSource() }
+                await self.index.reconnectShares()
+            }
         }
     }
 
@@ -279,23 +289,52 @@ final class AppModel: ObservableObject {
     // FSEvents never fire for network shares, and a mount can come and go without
     // touching /Volumes in a way we see, so poll the mount table as a safety net.
     private func startShareCheck() {
-        shareCheckTimer = Task {
+        shareCheckTimer = Task { [weak self, index] in
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 30_000_000_000) // 30s
                 if Task.isCancelled { return }
+                if let self, self.powerToken < 0 { self.refreshPowerSource() }
                 await index.checkNetworkShares()
             }
         }
     }
 
-    // iCloud "Desktop & Documents" folders don't emit FSEvents, so poll them directly
-    // every 2s as a safety net (see IndexActor.sweepUserFolders — near-zero cost).
-    private func startCloudSweep() {
-        cloudSweepTimer = Task {
+    deinit {
+        if powerToken >= 0 { notify_cancel(powerToken) }
+        shareCheckTimer?.cancel()
+        cloudSweepTimer?.cancel()
+        flushTimer?.cancel()
+    }
+
+    private func refreshPowerSource() {
+        guard let info = IOPSCopyPowerSourcesInfo()?.takeRetainedValue(),
+              let source = IOPSGetProvidingPowerSourceType(info)?.takeUnretainedValue() else {
+            updatePowerTimers(onAC: false)
+            return
+        }
+        updatePowerTimers(onAC: source as String == kIOPMACPowerKey)
+    }
+
+    func updatePowerTimers(onAC: Bool, sleep: @escaping @Sendable (Duration) async throws -> Void = {
+        try await Task.sleep(for: $0)
+    }) {
+        guard onACPower != onAC else { return }
+        onACPower = onAC
+        cloudSweepTimer?.cancel()
+        flushTimer?.cancel()
+        // FileProvider can miss FSEvents. Replace the sleep itself when power changes.
+        cloudSweepTimer = Task { [index] in
             while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 2_000_000_000) // 2s
+                try? await sleep(.seconds(onAC ? 2 : 60))
                 if Task.isCancelled { return }
                 await index.sweepUserFolders()
+            }
+        }
+        flushTimer = Task { [index] in
+            while !Task.isCancelled {
+                try? await sleep(.seconds(onAC ? 600 : 3600))
+                if Task.isCancelled { return }
+                await index.flush(ifChanged: true)
             }
         }
     }
@@ -437,18 +476,6 @@ final class AppModel: ObservableObject {
     private func indexDidChange() {
         indexRevision &+= 1
         loadedCatalogStore?.refreshNative()
-    }
-
-    private func startFlushTimer() {
-        flushTimer = Task {
-            while !Task.isCancelled {
-                // Save every ten minutes on the separate cache writer. Queries
-                // keep reading their snapshot throughout serialization and disk IO.
-                try? await Task.sleep(nanoseconds: 600_000_000_000) // 10 min
-                if Task.isCancelled { return }
-                await index.flush()
-            }
-        }
     }
 
     func focusSearch() { focusSearchSignal &+= 1 }
