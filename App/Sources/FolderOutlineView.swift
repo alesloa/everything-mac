@@ -5,6 +5,7 @@ import IndexCore
 // Expansion belongs to the results area, so hiding the panel does not discard it.
 @MainActor final class FolderSidebarState: ObservableObject {
     var expandedPaths: Set<[UInt8]> = []
+    @Published var rowCount = 1
 }
 
 @MainActor final class FolderOutlineItem: NSObject {
@@ -60,6 +61,7 @@ struct FolderOutlineView: NSViewRepresentable {
     let selection: FolderSearchScope?
     let state: FolderSidebarState
     let onSelect: (FolderSearchScope?) -> Void
+    var library: WorkspaceLibrary? = nil
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -150,6 +152,15 @@ struct FolderOutlineView: NSViewRepresentable {
             if changedExclusions && !rebuilt {
                 let visible = IndexSet(integersIn: 0..<table.numberOfRows)
                 table.reloadData(forRowIndexes: visible, columnIndexes: IndexSet(integer: 0))
+            }
+            if rebuilt || changedSelection { updateHeight() }
+        }
+
+        private func updateHeight() {
+            // Wait for AppKit to finish expanding or collapsing the outline.
+            Task { @MainActor [weak self] in
+                guard let self, let table else { return }
+                if parent.state.rowCount != table.numberOfRows { parent.state.rowCount = table.numberOfRows }
             }
         }
 
@@ -294,6 +305,7 @@ struct FolderOutlineView: NSViewRepresentable {
         }
 
         func outlineViewItemDidExpand(_ notification: Notification) {
+            updateHeight()
             guard let item = notification.userInfo?["NSObject"] as? FolderOutlineItem else { return }
             parent.state.expandedPaths.insert(Array(item.record.path.utf8))
             guard let table, table.suppressSelection == 0 else { return }
@@ -312,6 +324,7 @@ struct FolderOutlineView: NSViewRepresentable {
         func outlineViewItemWillCollapse(_ notification: Notification) { collapsing += 1 }
 
         func outlineViewItemDidCollapse(_ notification: Notification) {
+            updateHeight()
             collapsing = max(0, collapsing - 1)
             guard let item = notification.userInfo?["NSObject"] as? FolderOutlineItem else { return }
             parent.state.expandedPaths.remove(Array(item.record.path.utf8))
@@ -366,7 +379,21 @@ struct FolderOutlineView: NSViewRepresentable {
                 }
                 menu.addItem(item)
             }
+            if let library = parent.library {
+                // Source: issue #30's Favourites and the clicked indexed folder paths.
+                let remove = contextPaths.allSatisfy { library.isFavourite($0.path) }
+                menu.addItem(.separator())
+                let item = NSMenuItem(title: remove ? "Remove from Favourites" : "Add to Favourites",
+                    action: #selector(changeFavourites(_:)), keyEquivalent: "")
+                item.target = self
+                item.state = remove ? .on : .off
+                menu.addItem(item)
+            }
             return menu
+        }
+
+        @objc private func changeFavourites(_ sender: NSMenuItem) {
+            parent.library?.setFavourite(contextPaths.map(\.path), enabled: sender.state == .off)
         }
 
         @objc func excludeContext() {

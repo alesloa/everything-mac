@@ -51,6 +51,12 @@ actor IndexActor {
     private var onLiveChange: (@Sendable () -> Void)?
     private var onProgress: (@Sendable (Int, UUID) -> Void)?
     private var onShareStatus: (@Sendable ([NetworkShareStatus]) -> Void)?
+    private var onOfflineVolumes: (@Sendable (Set<String>) -> Void)?
+    private let localMounts: @Sendable () -> [String: String]
+    private var knownVolumes: [String: String] = [:]
+    private var mountedVolumes: [String: String] = [:]
+    private(set) var offlineVolumes: Set<String> = []
+    private var reconnectingVolumes: Set<String> = []
 
     // Network scans publish complete replacements after reconnects and scheduled
     // refreshes. Offline shares retain their last-known searchable snapshots.
@@ -86,6 +92,7 @@ actor IndexActor {
          cacheURL: URL? = nil, cacheWriter: IndexCacheWriter = IndexCacheWriter(), diskScanner: DiskScanner? = nil,
          streamingDiskScanner: StreamingDiskScanner? = nil,
          shareScanner: ShareScanner? = nil,
+         localMounts: @escaping @Sendable () -> [String: String] = { ExternalVolumes.mounted() },
          networkMounts: @escaping @Sendable () -> [MountTable.Mount] = { MountTable.networkMounts() },
          refreshClock: @escaping @Sendable () -> Date = { Date() },
          activityCapacity: Int = IndexActivityJournal.defaultCapacity,
@@ -110,6 +117,7 @@ actor IndexActor {
                                  isCancelled: isCancelled, progress: progress)
         }
         self.networkMounts = networkMounts
+        self.localMounts = localMounts
         self.refreshClock = refreshClock
         if let data = preferences.data(forKey: "pref.networkShareRefreshPolicies"),
            let policies = try? JSONDecoder().decode([String: NetworkShareRefreshPolicy].self, from: data) {
@@ -306,12 +314,15 @@ actor IndexActor {
         let fingerprint = cacheFingerprint()
         let effective = effectiveRules()
         let scanner = diskScanner
-        let previous = store.storageSnapshot()
+        let atStart = localMounts()
         // A startup-disk toggle changes only the local scan root. Keep cached
         // shares through that rebuild even while the server is disconnected.
         var previousRules = storeRules
         previousRules?.excludeBootVolume = rules.excludeBootVolume
-        let retainedShares = storeFingerprint == fingerprint || previousRules == rules ? rules.networkShares : []
+        let compatible = storeFingerprint == fingerprint || previousRules == rules
+        let retainedShares = compatible ? rules.networkShares : []
+        let retainedDrives = compatible ? Set(knownVolumes.keys).subtracting(atStart.keys) : []
+        let previous = retainedDrives.isEmpty ? store.storageSnapshot() : store
         let worker = Task.detached(priority: .userInitiated) {
             var scanned = scanner(effective, { cancellation.isCancelled }, { count in
                 Task { await self.scanProgress(count, scanID: id) }
@@ -319,6 +330,8 @@ actor IndexActor {
                 Task { await self.publishScanSnapshot(snapshot, scanID: id) }
             })
             if !cancellation.isCancelled, scanned.count > 0 {
+                ExternalVolumes.retain(retainedDrives, from: previous, in: &scanned,
+                                       isCancelled: { cancellation.isCancelled })
                 ShareIndexMutation.retainKnownShares(retainedShares, from: previous, in: &scanned,
                                                      isCancelled: { cancellation.isCancelled })
             }
@@ -355,6 +368,10 @@ actor IndexActor {
         lastEventID = scanEventID
         storeFingerprint = fingerprint
         storeRules = rules
+        mountedVolumes = atStart
+        knownVolumes = knownVolumes.filter { retainedDrives.contains($0.key) }
+        knownVolumes.merge(atStart) { _, new in new }
+        reconnectingVolumes.removeAll()
         activityJournal.finishScan(id: id, outcome: newStore.scanCompleted ? .scanCompleted : .scanIncomplete,
             detail: newStore.scanCompleted ? nil : "Scanner marked the result incomplete.", count: newStore.count)
         publishStore()
@@ -367,6 +384,7 @@ actor IndexActor {
             pendingEventID = 0
             startMonitor()
         }
+        checkExternalVolumes()
         enqueueChanges([])
         onProgress?(store.count, id)
         shareCounts = [:]
@@ -409,10 +427,12 @@ actor IndexActor {
     // Then start the live monitor from the saved event id.
     func startUp(scanID: UUID = UUID(), onLiveChange: @escaping @Sendable () -> Void,
                  onProgress: @escaping @Sendable (Int, UUID) -> Void,
+                 onOfflineVolumes: @escaping @Sendable (Set<String>) -> Void = { _ in },
                  onShareStatus: @escaping @Sendable ([NetworkShareStatus]) -> Void) async {
         self.onLiveChange = onLiveChange
         self.onProgress = onProgress
         self.onShareStatus = onShareStatus
+        self.onOfflineVolumes = onOfflineVolumes
         liveRules = effectiveRules()   // before the monitor starts firing live reconciles
         let fingerprint = cacheFingerprint()
         // Use the cache only if it was built with the SAME exclusion rules now in
@@ -430,6 +450,26 @@ actor IndexActor {
             lastEventID = evid
             storeFingerprint = savedFingerprint
             storeRules = rules
+            let remembered = preferences.dictionary(forKey: "index.externalVolumes") as? [String: String] ?? [:]
+            // Older caches only identify local entries by path. Preserve an
+            // already-disconnected tree, but never assume a new disk owns it.
+            if let volumes = store.idForDirPath("/Volumes") {
+                let mounts = localMounts()
+                let names = (try? FileManager.default.contentsOfDirectory(atPath: "/Volumes")).map { Set($0) }
+                for id in store.childIDs(of: volumes) where store.isDir(of: id) && store.volID(of: id) == 1 {
+                    let path = store.path(of: id)
+                    if let identity = remembered[path] ?? mounts[path] {
+                        knownVolumes[path] = identity
+                    } else if names?.contains(store.name(of: id)) == false,
+                              store.childIDs(of: id).isEmpty == false {
+                        knownVolumes[path] = ""
+                    }
+                }
+            }
+            let offline = Set(preferences.stringArray(forKey: "index.offlineVolumes") ?? [])
+            mountedVolumes = knownVolumes.filter { !offline.contains($0.key) }
+            checkExternalVolumes()
+            preferences.set(offlineVolumes.sorted(), forKey: "index.offlineVolumes")
             publishStore()
             for share in rules.networkShares { shareCounts[share.source] = store.liveCount(volID: share.volID) }
             checkNetworkShares()
@@ -439,6 +479,54 @@ actor IndexActor {
             await flush()
         }
         startMonitor()
+    }
+
+    // Track physical disks separately from network shares. The cached tree
+    // remains searchable while absent. A reused mount name is not an identity.
+    func checkExternalVolumes() {
+        guard rebuildID == nil else { return }
+        let mounted = localMounts()
+        let changed = mounted != mountedVolumes
+        let arrivals = mounted.filter { mountedVolumes[$0.key] != $0.value }
+        mountedVolumes = mounted
+        let networkPaths = Set(networkMounts().map(\.path))
+        var removed = false
+        for (path, identity) in knownVolumes {
+            guard let id = store.idForDirPath(path), store.volID(of: id) == 1 else {
+                knownVolumes[path] = nil
+                continue
+            }
+            if networkPaths.contains(path) || mounted[path].map({ $0 != identity }) == true ||
+                (mounted[path] == nil && mounted.values.contains(identity)) {
+                store.markSubtreeDeleted(id)
+                knownVolumes[path] = nil
+                removed = true
+            }
+        }
+        for (path, identity) in mounted {
+            if let id = store.idForDirPath(path), store.volID(of: id) == 1 {
+                knownVolumes[path] = identity
+            }
+        }
+        let missing = Set(knownVolumes.keys).subtracting(mounted.keys)
+        if missing != offlineVolumes {
+            offlineVolumes = missing
+            preferences.set(missing.sorted(), forKey: "index.offlineVolumes")
+            onOfflineVolumes?(missing)
+        }
+        if removed { publishStore() }
+        guard changed else { return }
+        liveRules = effectiveRules()
+        if monitor != nil { startMonitor() }
+        // Reconcile only the returning tree, keeping existing rows available.
+        // Restart watching new mount roots before applying the queued changes.
+        if !arrivals.isEmpty, let parent = store.idForDirPath("/Volumes") {
+            store.setReconcileMtime(parent, .min)
+            pendingDirs.insert("/Volumes")
+            reconnectingVolumes.formUnion(arrivals.keys.filter { knownVolumes[$0] != nil })
+            pendingDirs.formUnion(reconnectingVolumes)
+            enqueueChanges([])
+        }
     }
 
     // MARK: - Network shares
@@ -789,6 +877,9 @@ actor IndexActor {
             pendingDeep.removeAll(keepingCapacity: true)
             // A mount or unmount shows up as a /Volumes change. Refresh the live
             // exclusions first so a freshly mounted share is never crawled inline.
+            if dirs.contains(where: { $0 == "/Volumes" || $0.hasPrefix("/Volumes/") }) {
+                checkExternalVolumes()
+            }
             if dirs.contains("/Volumes") {
                 liveRules = effectiveRules()
                 checkNetworkShares()
@@ -803,7 +894,8 @@ actor IndexActor {
                 // re-walking the entire disk — millions of dirs — so it's demoted to a
                 // single level; the launch event replay and File ▸ Rebuild Index cover that
                 // rare drop.
-                let descend = deep.contains(d) && !Self.isVolumeRoot(d)
+                let reconnect = reconnectingVolumes.remove(d) != nil
+                let descend = reconnect || (deep.contains(d) && !Self.isVolumeRoot(d))
                 var stack = [d]
                 while let dir = stack.popLast() {
                     // A rebuild may start or complete while this drain yields.
@@ -821,7 +913,8 @@ actor IndexActor {
                     }
                     if LiveMonitor.reconcileLevel(directory: dir, in: &store, rules: directoryRules, volID: 1,
                                                   descend: descend, newlyIndexedDirs: &newlyIndexed,
-                                                  pushChildDirsTo: &stack, observe: recordObservation) { changed = true }
+                                                  pushChildDirsTo: &stack, offlineVolumes: offlineVolumes,
+                                                  observe: recordObservation) { changed = true }
                     processed += 1
                     // Publish progress in coherent batches and give actor control
                     // operations a turn; searching itself never waits on this yield.
@@ -832,6 +925,7 @@ actor IndexActor {
                 }
             }
             if changed {
+                if dirs.contains("/Volumes") { checkExternalVolumes() }
                 publishStore()
             }
             if !replayCheckpointBlocked { lastEventID = max(lastEventID, eventID) }
@@ -883,10 +977,12 @@ actor IndexActor {
         // can include directories still waiting in our coalesced event queue.
         cacheRevision &+= 1
         let url = cacheLocation()
+        let volumeIdentities = knownVolumes
         activityJournal.recordCache(.cacheSaveStarted, path: url.path)
         do {
             let saved = try await cacheWriter.save(store.storageSnapshot(), to: url, lastEventID: lastEventID,
                                                    rulesFingerprint: fingerprint, revision: cacheRevision)
+            if saved { preferences.set(volumeIdentities, forKey: "index.externalVolumes") }
             if saved, generation == storeGeneration, revision == store.revision {
                 savedStoreRevision = revision
             }

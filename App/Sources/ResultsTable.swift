@@ -3,6 +3,11 @@ import AppKit
 import IndexCore
 import UniformTypeIdentifiers
 
+private final class ResultNameCell: NSTableCellView {
+    // Source: issue #31 requests a label for cached files on unmounted drives.
+    let offlineLabel = NSTextField(labelWithString: "Offline")
+}
+
 struct ResultsTable: NSViewRepresentable {
     var rows: [FileRecord]
     var onSort: (QueryEngine.SortKey, Bool) -> Void
@@ -23,6 +28,7 @@ struct ResultsTable: NSViewRepresentable {
     var selectedRows: SearchRowSelection? = nil
     var onRowSelection: ((SearchRowSelection) -> Void)? = nil
     var onRowAction: ((SearchRowSelection, ResultSelectionAction) -> Void)? = nil
+    var offlineVolumes: Set<String> = []
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -130,7 +136,8 @@ struct ResultsTable: NSViewRepresentable {
             let sameSearch = parent.query == next.query && parent.sortKey == next.sortKey && parent.ascending == next.ascending
             let anchor = sameSearch ? visibleAnchor() : nil
             let updateTotalsVisibility = parent.showIndexedTotals != next.showIndexedTotals
-            let updateTotals = parent.folderTotals?.snapshotID != next.folderTotals?.snapshotID
+            let updateCells = parent.folderTotals?.snapshotID != next.folderTotals?.snapshotID ||
+                parent.offlineVolumes != next.offlineVolumes
             parent = next
             if rowsChanged { orderingTask?.cancel(); orderingTask = nil; rowCache = [:] }
             if updateTotalsVisibility { applyIndexedTotalsOverride() }
@@ -138,7 +145,7 @@ struct ResultsTable: NSViewRepresentable {
             suppressSelectionCallback = true
             defer { suppressSelectionCallback = false }
             if rowsChanged || table?.numberOfRows != rowCount { table?.reloadData() }
-            else if updateTotals, let table {
+            else if updateCells, let table {
                 table.reloadData(forRowIndexes: visibleRowIndexes(), columnIndexes: IndexSet(integersIn: 0..<table.tableColumns.count))
             }
             let indexes = initialSelectionIndexes(selected)
@@ -207,7 +214,13 @@ struct ResultsTable: NSViewRepresentable {
             if key == "name" {
                 let cell = nameCell(t)
                 applyText(rec.name, ranges: highlights[SelectionIdentity(rec)]?.name ?? [], to: cell.textField)
-                cell.imageView?.image = FileIcons.icon(ext: Self.ext(rec.name), isDir: rec.isDir)
+                // Source: issue #31 and the mount state of the indexed path.
+                let offline = parent.offlineVolumes.containsVolume(of: rec.path)
+                cell.imageView?.image = offline ? NSImage(systemSymbolName: "externaldrive.badge.xmark",
+                    accessibilityDescription: "Offline") : FileIcons.icon(ext: Self.ext(rec.name), isDir: rec.isDir)
+                cell.imageView?.contentTintColor = offline ? .secondaryLabelColor : nil
+                cell.toolTip = offline ? rec.path + " · Offline" : nil
+                cell.offlineLabel.isHidden = !offline
                 return cell
             }
             let cell = textCell(t)
@@ -256,25 +269,32 @@ struct ResultsTable: NSViewRepresentable {
         }
 
         // Name cell: 16×16 icon on the left, name text after it.
-        @MainActor private func nameCell(_ t: NSTableView) -> NSTableCellView {
+        @MainActor private func nameCell(_ t: NSTableView) -> ResultNameCell {
             let id = NSUserInterfaceItemIdentifier("namecell")
-            if let c = t.makeView(withIdentifier: id, owner: self) as? NSTableCellView { return c }
-            let c = NSTableCellView()
+            if let c = t.makeView(withIdentifier: id, owner: self) as? ResultNameCell { return c }
+            let c = ResultNameCell()
             let iv = NSImageView()
             iv.imageScaling = .scaleProportionallyUpOrDown
             let tf = NSTextField(labelWithString: "")
             c.imageView = iv; c.textField = tf
-            c.addSubview(iv); c.addSubview(tf)
+            tf.lineBreakMode = .byTruncatingMiddle
+            let status = c.offlineLabel
+            status.textColor = .secondaryLabelColor
+            status.font = .systemFont(ofSize: NSFont.smallSystemFontSize, weight: .medium)
+            status.setContentCompressionResistancePriority(.required, for: .horizontal)
+            let line = NSStackView(views: [tf, status])
+            line.spacing = 8
+            c.addSubview(iv); c.addSubview(line)
             iv.translatesAutoresizingMaskIntoConstraints = false
-            tf.translatesAutoresizingMaskIntoConstraints = false
+            line.translatesAutoresizingMaskIntoConstraints = false
             NSLayoutConstraint.activate([
                 iv.leadingAnchor.constraint(equalTo: c.leadingAnchor, constant: 4),
                 iv.centerYAnchor.constraint(equalTo: c.centerYAnchor),
                 iv.widthAnchor.constraint(equalToConstant: 16),
                 iv.heightAnchor.constraint(equalToConstant: 16),
-                tf.leadingAnchor.constraint(equalTo: iv.trailingAnchor, constant: 4),
-                tf.trailingAnchor.constraint(lessThanOrEqualTo: c.trailingAnchor, constant: -4),
-                tf.centerYAnchor.constraint(equalTo: c.centerYAnchor)])
+                line.leadingAnchor.constraint(equalTo: iv.trailingAnchor, constant: 4),
+                line.trailingAnchor.constraint(lessThanOrEqualTo: c.trailingAnchor, constant: -4),
+                line.centerYAnchor.constraint(equalTo: c.centerYAnchor)])
             c.identifier = id
             return c
         }

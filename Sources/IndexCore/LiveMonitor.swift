@@ -68,7 +68,9 @@ public final class LiveMonitor: @unchecked Sendable {
     public static func reconcile(directory: String, in store: inout FileStore,
                                  rules: ExcludeRules, volID: UInt32,
                                  newlyIndexedDirs: inout Set<String>,
+                                 offlineVolumes: Set<String> = [],
                                  observe: ((ReconcileObservation) -> Void)? = nil) -> Bool {
+        guard !offlineVolumes.containsVolume(of: directory) else { return false }
         guard let dirID = store.idForDirPath(directory) else { return false }
         // Grafted network trees are refreshed by their own background scanner.
         // Reject them before stat/opendir can stall the actor on remote I/O.
@@ -90,7 +92,12 @@ public final class LiveMonitor: @unchecked Sendable {
         // Children of other volumes (a network share grafted under /Volumes) are
         // managed by their own scan, so only this volume's records are diffed away.
         let allChildren = store.childIDs(of: dirID)
-        let existing = allChildren.filter { store.volID(of: $0) == volID }
+        // A missing mount point is not a deletion. Keep its whole branch,
+        // including when the parent listing itself is unavailable.
+        let existing = allChildren.filter {
+            store.volID(of: $0) == volID &&
+                (offlineVolumes.isEmpty || directory != "/Volumes" || !offlineVolumes.contains(store.path(of: $0)))
+        }
 
         guard let dir = Scanner.openDirectory(directory, relativeTo: store.name(of: store.rootID)) else {
             // Permission, TCC and transient I/O failures do not prove deletion.
@@ -148,6 +155,7 @@ public final class LiveMonitor: @unchecked Sendable {
         for name in names {
             let key = RawFileName(name)
             let full = Scanner.join(directory, name)
+            if directory == "/Volumes", offlineVolumes.contains(full) { continue }
             if rules.shouldExclude(name: name, path: full, isHidden: name.hasPrefix("."), inProjectDir: inProjectDir) { continue }
             // Check before lstat: even stat'ing a stalled share can block.
             if foreignNames.contains(key) || nonLocalMounts.contains(RawFileName(full)) { onDisk.insert(key); continue }
@@ -176,7 +184,8 @@ public final class LiveMonitor: @unchecked Sendable {
                         // Retry only known failed subtrees. Diffing existing children
                         // avoids appending duplicates after a partially successful walk.
                         if reconcile(directory: full, in: &store, rules: rules, volID: volID,
-                                     newlyIndexedDirs: &newlyIndexedDirs, observe: observe) { changed = true }
+                                     newlyIndexedDirs: &newlyIndexedDirs, offlineVolumes: offlineVolumes,
+                                     observe: observe) { changed = true }
                         if prior.contains(where: { store.subtreeIsIncomplete($0) }) { completed = false }
                     }
                     continue
@@ -238,9 +247,11 @@ public final class LiveMonitor: @unchecked Sendable {
                                       rules: ExcludeRules, volID: UInt32, descend: Bool,
                                       newlyIndexedDirs: inout Set<String>,
                                       pushChildDirsTo stack: inout [String],
+                                      offlineVolumes: Set<String> = [],
                                       observe: ((ReconcileObservation) -> Void)? = nil) -> Bool {
+        guard !offlineVolumes.containsVolume(of: directory) else { return false }
         let changed = reconcile(directory: directory, in: &store, rules: rules, volID: volID,
-                                newlyIndexedDirs: &newlyIndexedDirs, observe: observe)
+                                newlyIndexedDirs: &newlyIndexedDirs, offlineVolumes: offlineVolumes, observe: observe)
         guard descend, let dirID = store.idForDirPath(directory) else { return changed }
         // Snapshot of live child dirs after reconcile (includes any just appended).
         for childID in store.childIDs(of: dirID) where store.isDir(of: childID) && store.volID(of: childID) == volID {

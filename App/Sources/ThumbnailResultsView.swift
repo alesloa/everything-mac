@@ -15,6 +15,7 @@ struct ThumbnailResultsView: NSViewRepresentable {
     var selectedRows: SearchRowSelection? = nil
     var onRowSelection: ((SearchRowSelection) -> Void)? = nil
     var onRowAction: ((SearchRowSelection, ResultSelectionAction) -> Void)? = nil
+    var offlineVolumes: Set<String> = []
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -95,7 +96,8 @@ struct ThumbnailResultsView: NSViewRepresentable {
         }
 
         func reload(_ next: ThumbnailResultsView) {
-            let changed = !loaded || next.rows != parent.rows || next.resultList !== parent.resultList || next.allowsNetwork != parent.allowsNetwork
+            let changed = !loaded || next.rows != parent.rows || next.resultList !== parent.resultList ||
+                next.allowsNetwork != parent.allowsNetwork || next.offlineVolumes != parent.offlineVolumes
             loaded = true
             parent = next
             guard let collection else { return }
@@ -142,7 +144,9 @@ struct ThumbnailResultsView: NSViewRepresentable {
         func collectionView(_ collectionView: NSCollectionView, itemForRepresentedObjectAt indexPath: IndexPath) -> NSCollectionViewItem {
             let item = collectionView.makeItem(withIdentifier: ThumbnailItem.identifier, for: indexPath)
             guard let item = item as? ThumbnailItem else { return item }
-            if let record = record(at: indexPath.item) { item.configure(record) }
+            if let record = record(at: indexPath.item) {
+                item.configure(record, offline: parent.offlineVolumes.containsVolume(of: record.path))
+            }
             else { item.clear() }
             return item
         }
@@ -265,7 +269,7 @@ struct ThumbnailResultsView: NSViewRepresentable {
             }
             completed.formIntersection(identities)
             for index in visible {
-                guard let record = record(at: index.item) else { continue }
+                guard let record = record(at: index.item), !parent.offlineVolumes.containsVolume(of: record.path) else { continue }
                 let identity = SelectionIdentity(record)
                 guard tasks[identity] == nil, !completed.contains(identity) else { continue }
                 let revision = revision
@@ -393,14 +397,16 @@ struct ThumbnailResultsView: NSViewRepresentable {
         ])
     }
 
-    func configure(_ record: FileRecord) {
+    func configure(_ record: FileRecord, offline: Bool = false) {
         identity = SelectionIdentity(record)
         // Source: FileRecord's actual name/path; the fallback icon is the native
         // UTType registry icon, resolved without opening the file.
-        textField?.stringValue = record.name
+        // Source: issue #31 and the current external mount table.
+        let title = offline ? "Offline · " + record.name : record.name
+        textField?.stringValue = title
         view.toolTip = record.path
         imageView?.image = FileIcons.icon(ext: (record.name as NSString).pathExtension, isDir: record.isDir)
-        view.setAccessibilityLabel(record.name)
+        view.setAccessibilityLabel(title)
     }
 
     func clear() {
