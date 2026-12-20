@@ -203,9 +203,7 @@ public final class SearchResultList: @unchecked Sendable {
 
     private func record(_ slot: UInt32) -> FileRecord { Self.record(slot, in: store) }
     private static func record(_ slot: UInt32, in store: FileStore) -> FileRecord {
-        FileRecord(id: slot, name: store.name(of: slot), path: store.path(of: slot),
-                   parent: store.parent(of: slot), size: store.size(of: slot), mtime: store.mtime(of: slot),
-                   isDir: store.isDir(of: slot), volID: store.volID(of: slot))
+        store.decodedRecord(slot)
     }
 }
 

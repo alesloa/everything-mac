@@ -5,8 +5,14 @@ import UniformTypeIdentifiers
 @MainActor enum ResultActions {
     static let state = FileActionState()
 
+    static func available(_ records: [FileRecord], offline: Set<String> = []) -> Bool {
+        !records.isEmpty && !records.contains { offline.containsVolume(of: $0.path) } &&
+            ExternalVolumes.matches(ExternalVolumes.requirements(for: records))
+    }
+
     static func open(_ rec: FileRecord) { open([rec]) }
     static func open(_ records: [FileRecord]) {
+        guard available(records) else { return }
         for url in urls(records) {
             NSWorkspace.shared.open(url, configuration: .init()) { _, error in
                 guard let error else { return }
@@ -17,6 +23,7 @@ import UniformTypeIdentifiers
     }
     static func open(_ rec: FileRecord, with appURL: URL) { open([rec], with: appURL) }
     static func open(_ records: [FileRecord], with appURL: URL) {
+        guard available(records) else { return }
         NSWorkspace.shared.open(urls(records), withApplicationAt: appURL, configuration: .init()) { _, error in
             guard let error else { return }
             let message = error.localizedDescription
@@ -24,19 +31,22 @@ import UniformTypeIdentifiers
         }
     }
     static func reveal(_ rec: FileRecord) { reveal([rec]) }
-    static func reveal(_ records: [FileRecord]) { NSWorkspace.shared.activateFileViewerSelecting(urls(records)) }
+    static func reveal(_ records: [FileRecord]) {
+        guard available(records) else { return }
+        NSWorkspace.shared.activateFileViewerSelecting(urls(records))
+    }
     static func copyPath(_ rec: FileRecord) { copyPath([rec]) }
     static func copyPath(_ records: [FileRecord]) { copyText(records.map(\.path).joined(separator: "\n")) }
     static func copyName(_ rec: FileRecord) { copyName([rec]) }
     static func copyName(_ records: [FileRecord]) { copyText(records.map(\.name).joined(separator: "\n")) }
     static func trash(_ rec: FileRecord) { trash([rec]) }
     static func trash(_ records: [FileRecord]) {
-        guard !records.isEmpty else { return }
-        state.perform(.trash(urls(records)), title: "Move to Trash")
+        guard available(records) else { return }
+        state.perform(.trash(urls(records)), title: "Move to Trash", records: records)
     }
 
     static func copyFiles(_ records: [FileRecord], to pasteboard: NSPasteboard = .general) {
-        guard !records.isEmpty else { return }
+        guard available(records) else { return }
         pasteboard.clearContents()
         _ = pasteboard.writeObjects(urls(records).map { $0 as NSURL })
     }
@@ -52,11 +62,14 @@ import UniformTypeIdentifiers
                                                            options: [.urlReadingFileURLsOnly: true]) as? [URL],
               !values.isEmpty else { return }
         let destination: URL?
-        if let directory, directory.isDir { destination = URL(fileURLWithPath: directory.path) }
+        if let directory, directory.isDir {
+            guard available([directory]) else { return }
+            destination = URL(fileURLWithPath: directory.path)
+        }
         else { destination = chooseDirectory(title: "Paste Files Into") }
         guard let destination else { return }
         state.perform(.copy(values.map { FileTransfer(source: $0, destination: destination.appendingPathComponent($0.lastPathComponent)) }),
-                      title: "Paste Files")
+                      title: "Paste Files", records: directory.map { [$0] } ?? [])
     }
 
     static func copyTo(_ records: [FileRecord]) { transfer(records, move: false) }
@@ -65,10 +78,10 @@ import UniformTypeIdentifiers
 
     static func rename(_ records: [FileRecord]) {
         let records = uniqueRecords(records)
-        guard !records.isEmpty, !state.isBusy else { return }
+        guard available(records), !state.isBusy else { return }
         if records.count > 1 {
             if let transfers = BatchRenameDialog.show(records), !transfers.isEmpty {
-                state.perform(.rename(transfers), title: "Rename Files")
+                state.perform(.rename(transfers), title: "Rename Files", records: records)
             }
             return
         }
@@ -88,12 +101,12 @@ import UniformTypeIdentifiers
             let source = URL(fileURLWithPath: record.path)
             let destination = source.deletingLastPathComponent().appendingPathComponent(field.stringValue)
             guard !source.path.utf8.elementsEqual(destination.path.utf8) else { return }
-            state.perform(.rename([FileTransfer(source: source, destination: destination)]), title: "Rename")
+            state.perform(.rename([FileTransfer(source: source, destination: destination)]), title: "Rename", records: records)
         } catch { state.showError((error as NSError).localizedDescription, title: "Rename") }
     }
 
     static func getInfo(_ records: [FileRecord]) {
-        guard !records.isEmpty else { return }
+        guard available(records) else { return }
         let paths = uniqueRecords(records).map(\.path)
         Task.detached {
             do {
@@ -121,10 +134,10 @@ import UniformTypeIdentifiers
     }
 
     private static func transfer(_ records: [FileRecord], move: Bool) {
-        guard !records.isEmpty, !state.isBusy,
+        guard available(records), !state.isBusy,
               let directory = chooseDirectory(title: move ? "Move Files To" : "Copy Files To") else { return }
         let transfers = urls(records).map { FileTransfer(source: $0, destination: directory.appendingPathComponent($0.lastPathComponent)) }
-        state.perform(move ? .move(transfers) : .copy(transfers), title: move ? "Move Files" : "Copy Files")
+        state.perform(move ? .move(transfers) : .copy(transfers), title: move ? "Move Files" : "Copy Files", records: records)
     }
 
     private static func chooseDirectory(title: String) -> URL? {

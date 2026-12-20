@@ -10,6 +10,7 @@ final class StoreBytes: @unchecked Sendable {
     let count: Int
     private let mapped: Bool
     let isIsolatedMapping: Bool
+    private(set) var externalVolumes: [String: String] = [:]
 
     init(file url: URL) throws {
         // APFS clonefile is an inexpensive CoW inode snapshot. When available,
@@ -33,6 +34,7 @@ final class StoreBytes: @unchecked Sendable {
         guard (info.st_mode & S_IFMT) == S_IFREG, info.st_size > 0, info.st_size <= Int.max else {
             throw IndexCache.CacheError("The saved index is not a nonempty regular file of supported size.")
         }
+        externalVolumes = IndexCache.readVolumes(fd)
         count = Int(info.st_size)
         let pointer = mmap(nil, count, PROT_READ, MAP_PRIVATE, fd, 0)
         guard pointer != MAP_FAILED, let pointer else {

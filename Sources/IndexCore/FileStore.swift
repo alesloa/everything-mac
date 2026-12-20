@@ -4,6 +4,8 @@ import Foundation
 // are stable slots, including tombstones; compaction never renumbers records.
 public struct FileStore: Sendable {
     public static let noParent: UInt32 = .max
+    // One identity per indexed mount, shared by immutable search snapshots.
+    public var externalVolumes: [String: String] = [:]
     private var base: FileStoreBase?
     private var lineage = UUID()
     private var compactedRevision: UInt64 = 0

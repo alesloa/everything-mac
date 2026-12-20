@@ -203,6 +203,25 @@ import Darwin
         precondition(coordinator.tableView(table, pasteboardWriterForRow: 0) as? NSURL == missing as NSURL)
         precondition(coordinator.tableView(table, pasteboardWriterForRow: -1) == nil)
 
+        // Mixed offline selections can copy text. A menu pinned before a drive
+        // swap must never act on the new occupant of the same mount point.
+        let drive = "/Volumes/" + UUID().uuidString
+        let cached = FileRecord(id: 23, name: "report.txt", path: drive + "/report.txt", parent: 0,
+                                size: 1, mtime: 0, isDir: false, volID: 1, externalVolumeID: "original")
+        var offline = view([records[0], cached])
+        offline.offlineVolumes = [drive]
+        coordinator.reload(offline)
+        table.selectRowIndexes(IndexSet([0, 1]), byExtendingSelection: false)
+        coordinator.menuNeedsUpdate(menu)
+        let trashItem = NSMenuItem(title: "", action: #selector(ResultsTable.Coordinator.ctxTrash), keyEquivalent: "")
+        let pathItem = NSMenuItem(title: "", action: #selector(ResultsTable.Coordinator.ctxCopyPath), keyEquivalent: "")
+        precondition(!coordinator.validateMenuItem(trashItem) && coordinator.validateMenuItem(pathItem))
+        precondition(coordinator.tableView(table, pasteboardWriterForRow: 1) == nil)
+        coordinator.reload(view([]))
+        precondition(!coordinator.validateMenuItem(trashItem))
+        let rejected = await engine.perform(.trash([original]), expectedVolumes: [drive: "original"])
+        precondition(rejected.changed == 0 && !rejected.errors.isEmpty && fm.fileExists(atPath: original.path))
+
         let board = NSPasteboard.withUniqueName()
         defer { board.releaseGlobally() }
         ResultActions.copyFiles(records, to: board)

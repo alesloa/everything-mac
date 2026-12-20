@@ -1,4 +1,5 @@
 import AppKit
+import IndexCore
 import Observation
 
 @Observable @MainActor final class FileActionState {
@@ -8,12 +9,12 @@ import Observation
     private let engine = FileOperationEngine()
     private var task: Task<Void, Never>?
 
-    func perform(_ operation: FileOperation, title: String) {
+    func perform(_ operation: FileOperation, title: String, records: [FileRecord] = []) {
         guard !isBusy else { return }
         isBusy = true
         error = nil
         task = Task {
-            let outcome = await engine.perform(operation)
+            let outcome = await engine.perform(operation, expectedVolumes: ExternalVolumes.requirements(for: records))
             finish(outcome, title: title)
         }
     }

@@ -12,6 +12,20 @@ public enum IndexCache {
     // Cache replacement is atomic: readers retain their old mapping's inode.
     private static let magic = Array("EMC2".utf8)
 
+    // Attach optional drive identities to the same inode as the rows. The
+    // binary format stays readable by older clients. On filesystems without
+    // xattrs, missing metadata takes the conservative legacy-cache path.
+    private static let volumeAttribute = "io.alesloas.everythingmac.external-volumes"
+
+    static func readVolumes(_ fd: Int32) -> [String: String] {
+        let length = fgetxattr(fd, volumeAttribute, nil, 0, 0, 0)
+        guard length > 0, length <= 65536 else { return [:] }
+        var data = Data(count: length)
+        let read = data.withUnsafeMutableBytes { fgetxattr(fd, volumeAttribute, $0.baseAddress, length, 0, 0) }
+        guard read == length else { return [:] }
+        return (try? JSONDecoder().decode([String: String].self, from: data)) ?? [:]
+    }
+
     public static func save(_ store: FileStore, to url: URL, lastEventID: UInt64,
                             rulesFingerprint: UInt64) throws {
         let temporary = url.deletingLastPathComponent().appendingPathComponent(".index-\(UUID().uuidString).tmp")
@@ -28,6 +42,11 @@ public enum IndexCache {
             try withUnsafeBytes(of: &event, write)
             try withUnsafeBytes(of: &fingerprint, write)
             try store.writeBinary(write)
+            if !store.externalVolumes.isEmpty, let data = try? JSONEncoder().encode(store.externalVolumes) {
+                _ = data.withUnsafeBytes {
+                    fsetxattr(handle.fileDescriptor, volumeAttribute, $0.baseAddress, $0.count, 0, 0)
+                }
+            }
             try handle.synchronize()
             try handle.close()
             guard rename(temporary.path, url.path) == 0 else { throw CacheError() }
@@ -50,9 +69,10 @@ public enum IndexCache {
         }
         let event = bytes.value(at: magic.count, as: UInt64.self)
         let fingerprint = bytes.value(at: magic.count + 8, as: UInt64.self)
-        guard let store = FileStore(storage: bytes, offset: header, buildWriterIndex: buildWriterIndex) else {
+        guard var store = FileStore(storage: bytes, offset: header, buildWriterIndex: buildWriterIndex) else {
             throw CacheError("The saved index data is invalid.")
         }
+        store.externalVolumes = bytes.externalVolumes
         return (store, event, fingerprint)
     }
 }

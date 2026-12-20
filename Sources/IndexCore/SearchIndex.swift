@@ -192,10 +192,7 @@ public final class SearchIndex: @unchecked Sendable {
             records.reserveCapacity(sorted.count)
             for id in sorted {
                 if isCancelled() { return empty }
-                records.append(FileRecord(id: id, name: store.name(of: id), path: store.path(of: id),
-                                          parent: store.parent(of: id), size: store.size(of: id),
-                                          mtime: store.mtime(of: id), isDir: store.isDir(of: id),
-                                          volID: store.volID(of: id)))
+                records.append(store.decodedRecord(id))
             }
             let list = includeAllResults ? SearchResultList(store: store, snapshotID: id,
                 matchingIDs: displayedMatches.ids, initialIDs: sorted, ordering: { [store] cancelled in

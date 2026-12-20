@@ -164,6 +164,7 @@ actor IndexActor {
     }
 
     private func publishStore() {
+        store.externalVolumes = knownVolumes
         searchIndex.publish(store)
         let root = store.rootID == FileStore.noParent ? [] : [store.path(of: store.rootID)]
         let shares = rules.networkShares.compactMap { share -> String? in
@@ -321,16 +322,20 @@ actor IndexActor {
         previousRules?.excludeBootVolume = rules.excludeBootVolume
         let compatible = storeFingerprint == fingerprint || previousRules == rules
         let retainedShares = compatible ? rules.networkShares : []
-        let retainedDrives = compatible ? Set(knownVolumes.keys).subtracting(atStart.keys) : []
-        let previous = retainedDrives.isEmpty ? store.storageSnapshot() : store
+        let priorDrives = compatible ? knownVolumes.filter { atStart[$0.key] == nil || atStart[$0.key] == $0.value } : [:]
+        let mounts = localMounts
+        let previous = priorDrives.isEmpty ? store.storageSnapshot() : store
         let worker = Task.detached(priority: .userInitiated) {
             var scanned = scanner(effective, { cancellation.isCancelled }, { count in
                 Task { await self.scanProgress(count, scanID: id) }
             }, { snapshot in
-                Task { await self.publishScanSnapshot(snapshot, scanID: id) }
+                var preview = snapshot
+                preview.externalVolumes = atStart
+                Task { await self.publishScanSnapshot(preview, scanID: id) }
             })
             if !cancellation.isCancelled, scanned.count > 0 {
-                ExternalVolumes.retain(retainedDrives, from: previous, in: &scanned,
+                let absent = Set(priorDrives.keys).subtracting(mounts().keys)
+                ExternalVolumes.retain(absent, from: previous, in: &scanned,
                                        isCancelled: { cancellation.isCancelled })
                 ShareIndexMutation.retainKnownShares(retainedShares, from: previous, in: &scanned,
                                                      isCancelled: { cancellation.isCancelled })
@@ -369,12 +374,11 @@ actor IndexActor {
         storeFingerprint = fingerprint
         storeRules = rules
         mountedVolumes = atStart
-        knownVolumes = knownVolumes.filter { retainedDrives.contains($0.key) }
+        knownVolumes = priorDrives
         knownVolumes.merge(atStart) { _, new in new }
         reconnectingVolumes.removeAll()
         activityJournal.finishScan(id: id, outcome: newStore.scanCompleted ? .scanCompleted : .scanIncomplete,
             detail: newStore.scanCompleted ? nil : "Scanner marked the result incomplete.", count: newStore.count)
-        publishStore()
         if monitor != nil {
             // The new stream replays everything since scanEventID, including
             // events the old stream queued or reported dropped while the walk ran.
@@ -385,6 +389,7 @@ actor IndexActor {
             startMonitor()
         }
         checkExternalVolumes()
+        publishStore()
         enqueueChanges([])
         onProgress?(store.count, id)
         shareCounts = [:]
@@ -450,7 +455,7 @@ actor IndexActor {
             lastEventID = evid
             storeFingerprint = savedFingerprint
             storeRules = rules
-            let remembered = preferences.dictionary(forKey: "index.externalVolumes") as? [String: String] ?? [:]
+            let remembered = loaded.externalVolumes
             // Older caches only identify local entries by path. Preserve an
             // already-disconnected tree, but never assume a new disk owns it.
             if let volumes = store.idForDirPath("/Volumes") {
@@ -458,16 +463,16 @@ actor IndexActor {
                 let names = (try? FileManager.default.contentsOfDirectory(atPath: "/Volumes")).map { Set($0) }
                 for id in store.childIDs(of: volumes) where store.isDir(of: id) && store.volID(of: id) == 1 {
                     let path = store.path(of: id)
-                    if let identity = remembered[path] ?? mounts[path] {
+                    if let identity = remembered[path] {
                         knownVolumes[path] = identity
-                    } else if names?.contains(store.name(of: id)) == false,
-                              store.childIDs(of: id).isEmpty == false {
+                    } else if mounts[path] != nil ||
+                              (names?.contains(store.name(of: id)) == false && !store.childIDs(of: id).isEmpty) {
                         knownVolumes[path] = ""
                     }
                 }
             }
             let offline = Set(preferences.stringArray(forKey: "index.offlineVolumes") ?? [])
-            mountedVolumes = knownVolumes.filter { !offline.contains($0.key) }
+            mountedVolumes = knownVolumes.filter { !offline.contains($0.key) && !$0.value.isEmpty }
             checkExternalVolumes()
             preferences.set(offlineVolumes.sorted(), forKey: "index.offlineVolumes")
             publishStore()
@@ -497,7 +502,8 @@ actor IndexActor {
                 continue
             }
             if networkPaths.contains(path) || mounted[path].map({ $0 != identity }) == true ||
-                (mounted[path] == nil && mounted.values.contains(identity)) {
+                (identity.isEmpty && arrivals[path] != nil) ||
+                (!identity.isEmpty && mounted[path] == nil && mounted.values.contains(identity)) {
                 store.markSubtreeDeleted(id)
                 knownVolumes[path] = nil
                 removed = true
@@ -977,12 +983,11 @@ actor IndexActor {
         // can include directories still waiting in our coalesced event queue.
         cacheRevision &+= 1
         let url = cacheLocation()
-        let volumeIdentities = knownVolumes
+        store.externalVolumes = knownVolumes
         activityJournal.recordCache(.cacheSaveStarted, path: url.path)
         do {
             let saved = try await cacheWriter.save(store.storageSnapshot(), to: url, lastEventID: lastEventID,
                                                    rulesFingerprint: fingerprint, revision: cacheRevision)
-            if saved { preferences.set(volumeIdentities, forKey: "index.externalVolumes") }
             if saved, generation == storeGeneration, revision == store.revision {
                 savedStoreRevision = revision
             }

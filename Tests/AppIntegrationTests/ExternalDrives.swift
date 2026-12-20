@@ -9,7 +9,13 @@ private final class TestDisk: @unchecked Sendable {
     func mount(_ value: String?) { lock.withLock { identity = value } }
     func mounts() -> [String: String] { lock.withLock { identity.map { [path: $0] } ?? [:] } }
 
+    private var ejectOnScan = false
+    func ejectDuringNextScan() { lock.withLock { ejectOnScan = true } }
+
     func scan() -> FileStore {
+        lock.withLock {
+            if ejectOnScan { identity = nil; ejectOnScan = false }
+        }
         var tree = FileStore()
         let volumes = tree.append(name: "/Volumes", parent: FileStore.noParent, size: 0, mtime: 0, isDir: true, volID: 1)
         if let id = mounts()[path] {
@@ -44,7 +50,10 @@ private final class TestDisk: @unchecked Sendable {
         }
         _ = await index.rescanAll()
         await checkFile(1)
-        disk.mount(nil)
+        disk.ejectDuringNextScan()
+        let accepted = await index.rescanAll()
+        precondition(accepted)
+        await checkFile(1)
         await index.checkExternalVolumes()
         let offline = await index.offlineVolumes
         precondition(offline.containsVolume(of: disk.path + "/Projects/first.txt"))
@@ -56,9 +65,15 @@ private final class TestDisk: @unchecked Sendable {
         _ = await index.rescanAll()
         await checkFile(1)
         await index.flush()
-        let saved = try IndexCache.load(from: cache).0
+        let (saved, event, fingerprint) = try IndexCache.load(from: cache)
+        precondition(saved.externalVolumes[disk.path] == "first")
+        let pinned = await index.search("first.txt", matchPath: false, sort: .name, ascending: true)
+        let expected = ExternalVolumes.requirements(for: pinned)
+        precondition(expected == [disk.path: "first"])
+        precondition(!ExternalVolumes.matches(expected, current: disk.mounts))
         precondition(saved.idForDirPath(disk.path + "/Projects") != nil)
         disk.mount("first")
+        precondition(ExternalVolumes.matches(expected, current: disk.mounts))
         await index.checkExternalVolumes()
         let online = await index.offlineVolumes
         precondition(online.isEmpty)
@@ -66,6 +81,19 @@ private final class TestDisk: @unchecked Sendable {
         disk.mount("different")
         await index.checkExternalVolumes()
         await checkFile(0)
+        precondition(!ExternalVolumes.matches(expected, current: disk.mounts))
+        // 0.7.0 caches carry no identity. The very first query after an upgrade
+        // must not expose disk A's files as belonging to a same-named disk B.
+        var legacy = saved
+        legacy.externalVolumes = [:]
+        try IndexCache.save(legacy, to: cache, lastEventID: event, rulesFingerprint: fingerprint)
+        let migrated = IndexActor(rules: rules, preferencesSuiteName: suite, cacheURL: cache,
+            diskScanner: { _, _, _ in disk.scan() }, localMounts: { disk.mounts() }, networkMounts: { [] })
+        let usable = await migrated.hasUsableCache()
+        precondition(usable)
+        await migrated.startUp(onLiveChange: {}, onProgress: { _, _ in }, onShareStatus: { _ in })
+        let stale = await migrated.search("first.txt", matchPath: false, sort: .name, ascending: true)
+        precondition(stale.isEmpty)
         print("PASS: cached external files survive eject, late events, rebuild and same-disk reconnect. A different disk cannot inherit them.")
     }
 }
