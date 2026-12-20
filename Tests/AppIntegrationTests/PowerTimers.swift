@@ -10,10 +10,10 @@ private extension IndexCacheWriter {
 }
 
 @MainActor private final class TestClock {
-    var now = Duration.zero
-    var waits: [(Duration, CheckedContinuation<Void, Never>)] = []
-    func sleep(_ interval: Duration) async {
-        await withCheckedContinuation { waits.append((now + interval, $0)) }
+    var now = ContinuousClock.now
+    var waits: [(ContinuousClock.Instant, CheckedContinuation<Void, Never>)] = []
+    func sleep(until deadline: ContinuousClock.Instant) async {
+        await withCheckedContinuation { waits.append((deadline, $0)) }
     }
     func advance(_ seconds: Int, releaseCancelled: Bool = false) {
         now += .seconds(seconds)
@@ -52,7 +52,7 @@ private extension IndexCacheWriter {
         delegate.model = model
         let clock = TestClock()
         func power(_ ac: Bool) {
-            model.updatePowerTimers(onAC: ac) { await clock.sleep($0) }
+            model.updatePowerTimers(onAC: ac, now: { clock.now }) { await clock.sleep(until: $0) }
         }
         var passed = true
         func saved() -> Int { index.activitySnapshot().events.filter { $0.kind == .cacheSaved }.count }
@@ -63,13 +63,14 @@ private extension IndexCacheWriter {
             print(label, waits, "writes", saved() - before)
             if saved() - before != writes { passed = false }
         }
-        func switchPower(ac: Bool) async throws {
+        func switchPower(ac: Bool, sweepIn: Int? = nil, saveIn: Int? = nil, writes: Int = 0) async throws {
             let before = saved()
             power(ac)
             clock.advance(0, releaseCancelled: true)
             let waits = try await clock.ready()
             print(ac ? "AC" : "battery", waits)
-            if saved() != before || waits != (ac ? [.seconds(2), .seconds(600)] : [.seconds(60), .seconds(3600)]) {
+            let expected: [Duration] = [.seconds(sweepIn ?? (ac ? 2 : 60)), .seconds(saveIn ?? (ac ? 600 : 3600))]
+            if saved() - before != writes || waits != expected.sorted() {
                 passed = false
             }
         }
@@ -95,7 +96,7 @@ private extension IndexCacheWriter {
         try await tick("AC before deadline", by: 599, writes: 0)
         power(true) // a repeated notification must not postpone the deadline
         try await tick("AC changed", by: 1, writes: 1)
-        try await switchPower(ac: false)
+        try await switchPower(ac: false, sweepIn: 59)
         try await event(id + 3, add: "second.txt")
         try await tick("battery before deadline", by: 3599, writes: 0)
         power(false)
@@ -152,6 +153,45 @@ private extension IndexCacheWriter {
         precondition(rebuilt)
         try await tick("replacement store", by: 600, writes: 1)
         try await tick("after rebuild", by: 600, writes: 0)
+
+        // Unplugging must count time already spent on AC toward the hour.
+        let rebuiltID = try IndexCache.load(from: cache).1
+        try await event(rebuiltID + 1, add: "unplugged.txt")
+        try await tick("AC elapsed", by: 300, writes: 0)
+        try await switchPower(ac: false, saveIn: 3300)
+        try await tick("before battery limit", by: 3299, writes: 0)
+        try await tick("battery limit", by: 1, writes: 1)
+
+        // Neither leg alone reaches its interval. Previously these cycles could
+        // leave the on-disk snapshot used by the CLI and MCP stale indefinitely.
+        try await event(rebuiltID + 2, add: "pending.txt")
+        for cycle in 1...3 {
+            try await tick("45 minutes on battery", by: 2700, writes: 0)
+            try await switchPower(ac: true, writes: cycle == 1 ? 1 : 0)
+            let (snapshot, checkpoint, _) = try IndexCache.load(from: cache)
+            precondition(checkpoint == rebuiltID + 2)
+            precondition(snapshot.childID(named: "pending.txt", under: snapshot.rootID) != nil)
+            try await tick("5 minutes on AC", by: 300, writes: 0)
+            try await switchPower(ac: false, saveIn: 3300)
+        }
+
+        // A switch while the writer is busy must not start a second save.
+        try await event(rebuiltID + 3, add: "in-flight.txt")
+        let beforeSwitch = saved()
+        Task.detached { await writer.hold(entered, until: release) }
+        precondition(entered.wait(timeout: .now() + 5) == .success)
+        clock.advance(3300)
+        let startedBy = ContinuousClock.now + .seconds(5)
+        while index.activitySnapshot().cache.lastOperation != .cacheSaveStarted {
+            precondition(ContinuousClock.now < startedBy)
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        power(true)
+        clock.advance(0, releaseCancelled: true)
+        release.signal()
+        let resumed = try await clock.ready()
+        precondition(resumed == [.seconds(2), .seconds(600)])
+        precondition(saved() == beforeSwitch + 1)
         if !passed { print("Power policy mismatch"); exit(1) }
         print("PASS: power timers")
     }

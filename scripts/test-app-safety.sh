@@ -16,10 +16,17 @@ app_test_sources=(Tests/AppIntegrationTests/AppSafety.swift
     Tests/AppIntegrationTests/WindowIsolation.swift Tests/AppIntegrationTests/SidebarLayout.swift
     Tests/AppIntegrationTests/FolderMultiselect.swift Tests/AppIntegrationTests/FolderSidebarRefresh.swift)
 if [[ "$#" -gt 0 ]]; then app_test_sources=("$@"); fi
+# Swift Build places the module and static library together. Older SwiftPM
+# builds put modules and individual object files in separate directories.
+if [[ -f .build/release/libIndexCore.a ]]; then
+    index_core=(-I .build/release .build/release/libIndexCore.a)
+else
+    index_core=(-I .build/release/Modules .build/release/IndexCore.build/*.o)
+fi
 for app_test_source in "${app_test_sources[@]}"; do
     app_test_binary="$app_test_dir/$(basename "$app_test_source" .swift)"
-    swiftc -O -swift-version 6 -parse-as-library -I .build/release/Modules \
-        "${app_test_inputs[@]}" "$app_test_source" .build/release/IndexCore.build/*.o \
+    swiftc -O -swift-version 6 -parse-as-library \
+        "${app_test_inputs[@]}" "$app_test_source" "${index_core[@]}" \
         -framework CoreServices -framework NetFS -framework AppKit -framework SwiftUI \
         -framework QuickLookUI -framework QuickLookThumbnailing -framework ImageIO -framework Carbon \
         -o "$app_test_binary"

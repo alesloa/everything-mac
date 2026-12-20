@@ -5,6 +5,42 @@ import Combine
 import IOKit.ps
 import notify
 
+// A power change adjusts the interval measured from the last check. Restarting
+// the full delay on each change could keep the CLI and MCP cache stale forever.
+@MainActor
+private final class MaintenanceTimer {
+    private var lastCheck: ContinuousClock.Instant?
+    private var interval = Duration.zero
+    private var running = false
+    private var task: Task<Void, Never>?
+
+    deinit { task?.cancel() }
+
+    func schedule(every interval: Duration,
+                  now: @escaping @MainActor () -> ContinuousClock.Instant,
+                  sleep: @escaping @MainActor (ContinuousClock.Instant) async throws -> Void,
+                  check: @escaping @Sendable () async -> Void) {
+        self.interval = interval
+        // A check already in flight will pick up the new interval when it finishes.
+        guard !running else { return }
+        task?.cancel()
+        if lastCheck == nil { lastCheck = now() }
+        task = Task { [weak self] in
+            while !Task.isCancelled, let last = self?.lastCheck, let period = self?.interval {
+                let deadline = last + period
+                if deadline > now() {
+                    do { try await sleep(deadline) } catch { return }
+                }
+                guard !Task.isCancelled else { return }
+                self?.running = true
+                await check()
+                self?.lastCheck = now()
+                self?.running = false
+            }
+        }
+    }
+}
+
 @MainActor
 final class AppModel: ObservableObject {
     @Published var query = ""
@@ -132,8 +168,8 @@ final class AppModel: ObservableObject {
     private var task: Task<Void, Never>?
     private var liveTask: Task<Void, Never>?
     private var lastLiveRefresh: ContinuousClock.Instant?
-    private var flushTimer: Task<Void, Never>?
-    private var cloudSweepTimer: Task<Void, Never>?
+    private let flushTimer = MaintenanceTimer()
+    private let cloudSweepTimer = MaintenanceTimer()
     private var powerToken: Int32 = -1
     private var onACPower: Bool?
     private var fdaPollTask: Task<Void, Never>?
@@ -302,8 +338,6 @@ final class AppModel: ObservableObject {
     deinit {
         if powerToken >= 0 { notify_cancel(powerToken) }
         shareCheckTimer?.cancel()
-        cloudSweepTimer?.cancel()
-        flushTimer?.cancel()
     }
 
     private func refreshPowerSource() {
@@ -315,27 +349,19 @@ final class AppModel: ObservableObject {
         updatePowerTimers(onAC: source as String == kIOPMACPowerKey)
     }
 
-    func updatePowerTimers(onAC: Bool, sleep: @escaping @Sendable (Duration) async throws -> Void = {
-        try await Task.sleep(for: $0)
-    }) {
+    func updatePowerTimers(onAC: Bool,
+                           now: @escaping @MainActor () -> ContinuousClock.Instant = { .now },
+                           sleep: @escaping @MainActor (ContinuousClock.Instant) async throws -> Void = {
+                               try await Task.sleep(until: $0, clock: .continuous)
+                           }) {
         guard onACPower != onAC else { return }
         onACPower = onAC
-        cloudSweepTimer?.cancel()
-        flushTimer?.cancel()
-        // FileProvider can miss FSEvents. Replace the sleep itself when power changes.
-        cloudSweepTimer = Task { [index] in
-            while !Task.isCancelled {
-                try? await sleep(.seconds(onAC ? 2 : 60))
-                if Task.isCancelled { return }
-                await index.sweepUserFolders()
-            }
+        // FileProvider can miss FSEvents, so keep checking the user folders.
+        cloudSweepTimer.schedule(every: .seconds(onAC ? 2 : 60), now: now, sleep: sleep) { [index] in
+            await index.sweepUserFolders()
         }
-        flushTimer = Task { [index] in
-            while !Task.isCancelled {
-                try? await sleep(.seconds(onAC ? 600 : 3600))
-                if Task.isCancelled { return }
-                await index.flush(ifChanged: true)
-            }
+        flushTimer.schedule(every: .seconds(onAC ? 600 : 3600), now: now, sleep: sleep) { [index] in
+            await index.flush(ifChanged: true)
         }
     }
 
