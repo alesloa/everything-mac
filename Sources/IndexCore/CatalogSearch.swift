@@ -90,8 +90,7 @@ public enum CatalogSearch {
             for match in matches {
                 if isCancelled() { throw CancellationError() }
                 let id = match.id
-                let record = FileRecord(id: id, name: native.name(of: id), path: native.path(of: id), parent: native.parent(of: id),
-                                        size: native.size(of: id), mtime: native.mtime(of: id), isDir: native.isDir(of: id), volID: native.volID(of: id))
+                let record = native.decodedRecord(id)
                 try accept(CatalogRecord(native: record, catalogID: namespace), native: record, knownScore: match.score)
             }
         }

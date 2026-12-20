@@ -97,6 +97,9 @@ struct WorkspacePersistence {
         let photos = SavedSearch(name: "Photos", state: SearchWorkspaceState(query: ".png"), isCustomFilter: true)
         try library.saveSearch(videos)
         try library.saveSearch(photos)
+        library.setFavourite(["/Projects", "/Projects", "/Volumes/Work"], enabled: true)
+        precondition(second.library.favouriteFolders == ["/Projects", "/Volumes/Work"])
+        library.setFavourite(["/Projects"], enabled: false)
         precondition(!first.bookmarksBarVisible)
         first.bookmarksBarVisible = true
         precondition(first.bookmarksBarVisible && !second.bookmarksBarVisible)
@@ -110,6 +113,7 @@ struct WorkspacePersistence {
         _ = first.newTab()
         precondition(first.bookmarksBarVisible)
         let reloaded = WorkspaceLibrary(preferences: preferences)
+        precondition(reloaded.favouriteFolders == ["/Volumes/Work"])
         let restored = SearchWorkspaceController(library: reloaded, windowID: first.windowID!.uuidString)
         restored.activate(defaultState: SearchWorkspaceState())
         precondition(restored.bookmarksBarVisible)

@@ -22,7 +22,8 @@ struct SearchResultsArea: View {
         HSplitView {
             if model.folderSidebarVisible {
                 FolderSidebarView(snapshot: folders.snapshot, selectedScope: model.folderSearchScope,
-                                  onSelect: { model.setFolderSearchScope($0) }, treeState: treeState)
+                                  onSelect: { model.setFolderSearchScope($0) }, treeState: treeState,
+                                  library: workspace.library)
                     .background(.thinMaterial)
             }
             VStack(spacing: 0) {
@@ -36,7 +37,8 @@ struct SearchResultsArea: View {
                         onPreview: { QuickLookController.shared.toggle($0, allowsNetwork: model.previewAllowsNetwork) },
                         allowsNetwork: model.previewAllowsNetwork, resultList: model.resultList,
                         onVisibleRows: model.setVisibleResults, onOrdering: model.setResultOrdering,
-                        selectedRows: model.rowSelection, onRowSelection: model.selectRows, onRowAction: model.performRows)
+                        selectedRows: model.rowSelection, onRowSelection: model.selectRows, onRowAction: model.performRows,
+                        offlineVolumes: model.offlineVolumes)
                 } else {
                     ResultsTable(rows: model.results,
                         onSort: { model.setSort($0, ascending: $1) },
@@ -49,7 +51,8 @@ struct SearchResultsArea: View {
                         onIndexedTotalsVisibilityChanged: model.indexedColumnsChanged,
                         resultList: model.resultList, onVisibleRows: model.setVisibleResults,
                         onOrdering: model.setResultOrdering, selectedRows: model.rowSelection,
-                        onRowSelection: model.selectRows, onRowAction: model.performRows)
+                        onRowSelection: model.selectRows, onRowAction: model.performRows,
+                        offlineVolumes: model.offlineVolumes)
                 }
             }.frame(minWidth: 250, maxHeight: .infinity)
                 .background(.regularMaterial)

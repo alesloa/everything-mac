@@ -4,6 +4,18 @@ All notable changes to EverythingMac are recorded here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html) (`MAJOR.MINOR.PATCH`).
 
+## [0.7.1] - 2026-12-20
+
+### Added
+- Pin folders to **Favourites** and run **Saved Bookmarks** directly below the folder tree. [#30](https://github.com/alesloa/everything-mac/issues/30)
+- Search files on disconnected external drives. Cached results show **Offline** until the drive returns. [#31](https://github.com/alesloa/everything-mac/issues/31)
+
+### Changed
+- On battery, the app checks for missed folder changes less often. It skips scheduled saves of an unchanged index and avoids replacing unchanged network share entries.
+
+### Fixed
+- Switching power sources no longer keeps delaying the saved index used by the CLI and MCP server.
+
 ## [0.7.0] - 2026-12-12
 
 ### Added
@@ -172,6 +184,7 @@ All notable changes to EverythingMac are recorded here. The format is based on
 ### Added
 - First public release. Instant filename and folder search across every mounted volume, updating as you type. FSEvents-backed live index, a binary on-disk cache for instant restarts, and right-click actions (Open, Open With, Reveal in Finder, Copy Path/Name, Move to Trash).
 
+[0.7.1]: https://github.com/alesloa/everything-mac/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/alesloa/everything-mac/compare/v0.6.3...v0.7.0
 [0.6.1]: https://github.com/alesloa/everything-mac/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/alesloa/everything-mac/compare/v0.5.4...v0.6.0

@@ -146,9 +146,11 @@ System Settings > Privacy & Security > Full Disk Access > turn on EverythingMac.
 
 The first launch scans the whole disk and writes the index to a cache, so it takes a few minutes depending on how many files you have. After that it starts instantly and picks up file changes as they happen.
 
-### Network volumes
+### Local and network volumes
 
 In Settings > Volumes, turn off any local drive under **Drives to index**, including the startup drive, then click **Apply & Re-index**. Turning off the startup drive excludes its files while keeping enabled external drives and selected network shares searchable. These choices persist across launches.
+
+After you disconnect an indexed external drive, you can still search its last known files. The results show **Offline** in list and thumbnail views. Reconnect the drive to open a file. The app checks the returning drive for changes while you search. Changing exclusion rules can remove cached entries from disconnected drives.
 
 In Settings > Volumes, choose **Add Network Volume…**, select a mounted share or a folder on it, then click **Apply & Re-index**. The whole share is indexed separately from local drives. Automatic reconnection requires credentials already saved by Finder.
 
@@ -174,6 +176,8 @@ regex:"report[0-9]+"
 ```
 
 Quoted words use literal matching. Boolean groups, metadata predicates, and search options share the same behavior in native search, catalogs, and the command-line tool where metadata is available. Invalid queries display their actual validation error. Save the current search from **Bookmarks**, and use **History** to revisit searches. Each tab and window retains its own query, options, folder scope, and sort order.
+
+In the folder sidebar, select a folder and click **+** beside **Favourites**, or right-click a folder and choose **Add to Favourites**. Click a favourite to search in it. Right-click to remove it. **Saved Bookmarks** lists the same searches as the bookmarks bar. Click one to run it or use **+** to save the current search.
 
 Click the bookmark icon next to **Filters** or press **Shift-Command-B** to toggle **Bookmarks > Bookmarks Bar**. Use **+** to save the current search. Filter bookmarks by name, query, or macro, then click a bookmark or press **Return** to open the first match. Right-click a bookmark to edit or delete it. The bar stays open as you switch tabs, and each restored window remembers its own setting.
 

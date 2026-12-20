@@ -1,4 +1,5 @@
 import Foundation
+import IndexCore
 import Darwin
 
 struct FileTransfer: Sendable {
@@ -40,6 +41,7 @@ actor FileOperationEngine {
     }
     private struct UndoBatch: Sendable {
         let copies: Bool
+        let expectedVolumes: [String: String]
         var changes: [UndoChange]
     }
     private let trashHandler: TrashHandler
@@ -53,11 +55,17 @@ actor FileOperationEngine {
         return trashed as URL
     }) { self.trashHandler = trashHandler }
 
-    func perform(_ operation: FileOperation) -> FileOperationOutcome {
+    private func checkVolumes(_ expected: [String: String]) throws {
+        guard ExternalVolumes.matches(expected) else { throw CocoaError(.fileNoSuchFile) }
+    }
+
+    func perform(_ operation: FileOperation, expectedVolumes: [String: String] = [:]) -> FileOperationOutcome {
         var outcome = FileOperationOutcome()
         var changes: [UndoChange] = []
         var copies = false
         do {
+            // Recheck pinned rows after a modal dialog or a wait on this actor.
+            try checkVolumes(expectedVolumes)
             switch operation {
             case .copy(let transfers), .move(let transfers):
                 copies = { if case .copy = operation { return true }; return false }()
@@ -66,6 +74,7 @@ actor FileOperationEngine {
                     try Task.checkCancellation()
                     // Validate before changing the source, and capture the result for safe undo.
                     _ = try FileTreeSnapshot(at: item.source)
+                    try checkVolumes(expectedVolumes)
                     if copies { try fm.copyItem(at: item.source, to: item.destination) }
                     else { try fm.moveItem(at: item.source, to: item.destination) }
                     outcome.changed += 1
@@ -74,7 +83,7 @@ actor FileOperationEngine {
                 }
             case .rename(let transfers):
                 try validate(transfers, allowCycles: true)
-                try rename(transfers)
+                try rename(transfers, expectedVolumes: expectedVolumes)
                 outcome.changed = transfers.count
                 for item in transfers {
                     changes.append(UndoChange(original: item.source, current: item.destination,
@@ -85,6 +94,7 @@ actor FileOperationEngine {
                 for url in urls {
                     try Task.checkCancellation()
                     _ = try FileTreeSnapshot(at: url)
+                    try checkVolumes(expectedVolumes)
                     let destination = try trashHandler(url)
                     outcome.changed += 1
                     changes.append(UndoChange(original: url, current: destination,
@@ -92,7 +102,7 @@ actor FileOperationEngine {
                 }
             }
         } catch { outcome.errors.append(Self.message(error)) }
-        if !changes.isEmpty { history.append(UndoBatch(copies: copies, changes: changes)) }
+        if !changes.isEmpty { history.append(UndoBatch(copies: copies, expectedVolumes: expectedVolumes, changes: changes)) }
         outcome.canUndo = !history.isEmpty
         return outcome
     }
@@ -101,6 +111,7 @@ actor FileOperationEngine {
         var outcome = FileOperationOutcome()
         guard var batch = history.popLast() else { return outcome }
         do {
+            try checkVolumes(batch.expectedVolumes)
             for change in batch.changes {
                 guard try FileTreeSnapshot(at: change.current) == change.snapshot else {
                     throw FileOperationError.changed(change.current)
@@ -111,6 +122,7 @@ actor FileOperationEngine {
                 var remaining = batch.changes
                 for change in batch.changes.reversed() {
                     try Task.checkCancellation()
+                    try checkVolumes(batch.expectedVolumes)
                     _ = try trashHandler(change.current)
                     outcome.changed += 1
                     remaining.removeLast()
@@ -119,7 +131,7 @@ actor FileOperationEngine {
             } else {
                 let inverse = batch.changes.map { FileTransfer(source: $0.current, destination: $0.original) }
                 try validate(inverse, allowCycles: true)
-                try rename(inverse)
+                try rename(inverse, expectedVolumes: batch.expectedVolumes)
                 outcome.changed = inverse.count
                 batch.changes.removeAll()
             }
@@ -184,11 +196,12 @@ actor FileOperationEngine {
     }
 
     /// Stage each name first so swaps, case-only renames, and undo use the same path.
-    private func rename(_ transfers: [FileTransfer]) throws {
+    private func rename(_ transfers: [FileTransfer], expectedVolumes: [String: String]) throws {
         var staged: [(item: FileTransfer, temporary: URL, finished: Bool)] = []
         do {
             for item in transfers {
                 try Task.checkCancellation()
+                try checkVolumes(expectedVolumes)
                 let temporary = item.source.deletingLastPathComponent()
                     .appendingPathComponent(".EverythingMac-" + UUID().uuidString)
                 try fm.moveItem(at: item.source, to: temporary)
@@ -196,10 +209,12 @@ actor FileOperationEngine {
             }
             for index in staged.indices {
                 try Task.checkCancellation()
+                try checkVolumes(expectedVolumes)
                 try fm.moveItem(at: staged[index].temporary, to: staged[index].item.destination)
                 staged[index].finished = true
             }
         } catch {
+            try checkVolumes(expectedVolumes)
             var failures = [Self.message(error)]
             // Move completed destinations back to staging before restoring original names.
             for index in staged.indices where staged[index].finished {

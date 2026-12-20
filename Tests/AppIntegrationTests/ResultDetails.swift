@@ -117,8 +117,31 @@ import IndexCore
         let sizeCell = coordinator.tableView(table, viewFor: sizeColumn, row: 0) as! NSTableCellView
         precondition(sizeCell.textField?.stringValue == ByteCountFormatter.string(fromByteCount: 32, countStyle: .file))
         model.cancel()
-        let sidebar = FolderSidebarView(snapshot: snapshot, selectedScope: FolderScope(record: folders.rows[0]), onSelect: { _ in })
-        _ = NSHostingView(rootView: sidebar)
+        let app = AppModel(preferences: defaults)
+        let sidebar = FolderSidebarView(snapshot: snapshot,
+            selectedScope: FolderSearchScope(included: [FolderScope(record: folders.rows[0])]),
+            onSelect: { _ in }, treeState: FolderSidebarState(), library: app.workspace.library)
+        _ = NSHostingView(rootView: sidebar.environmentObject(app))
+        var state = SearchWorkspaceState(query: "report.pdf")
+        state.folderSidebarVisible = false
+        let bookmark = SavedSearch(name: "Reports", state: state)
+        try app.workspace.library.saveSearch(bookmark)
+        app.openSavedSearch(bookmark, keepSidebar: true)
+        precondition(app.folderSidebarVisible && app.query == state.query)
+        precondition(app.selectedBookmarkID(in: [bookmark]) == bookmark.id)
+        precondition(app.workspace.library.archive.savedSearches.first?.state.folderSidebarVisible == false)
+
+        var offline = parent
+        offline.rows = [FileRecord(id: 2, name: "report.pdf", path: "/Volumes/Work/report.pdf", parent: 1,
+                                   size: 32, mtime: 1, isDir: false, volID: 1)]
+        offline.offlineVolumes = ["/Volumes/Work"]
+        coordinator.reload(offline)
+        let cached = coordinator.tableView(table, viewFor: nameColumn, row: 0) as! NSTableCellView
+        precondition(cached.toolTip?.contains("Offline") == true && cached.textField?.stringValue == original.name)
+        offline.offlineVolumes = []
+        coordinator.reload(offline)
+        let online = coordinator.tableView(table, viewFor: nameColumn, row: 0) as! NSTableCellView
+        precondition(online.toolTip == nil)
 
         defaults.set(Data("bad-json".utf8), forKey: ResultsColumnLayout.defaultsKey)
         precondition(ResultsColumnLayout.load(from: defaults) == .standard)

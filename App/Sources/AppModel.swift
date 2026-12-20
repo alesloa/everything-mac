@@ -134,6 +134,7 @@ final class AppModel: ObservableObject {
     @Published var rules: ExcludeRules = .defaults
     @Published var scanning = false
     @Published var shares: [NetworkShareStatus] = []
+    @Published var offlineVolumes: Set<String> = []
     @Published var selectedID: UInt32? {
         didSet {
             selectedPath = selectedID.flatMap { id in
@@ -238,6 +239,8 @@ final class AppModel: ObservableObject {
             .store(in: &backgroundSubscriptions)
         background.$shares.sink { [weak self] value in self?.shares = value }
             .store(in: &backgroundSubscriptions)
+        background.$offlineVolumes.sink { [weak self] value in self?.offlineVolumes = value }
+            .store(in: &backgroundSubscriptions)
         background.$rules.sink { [weak self] value in self?.rules = value }
             .store(in: &backgroundSubscriptions)
         background.$fdaGranted.sink { [weak self] value in self?.fdaGranted = value }
@@ -279,7 +282,7 @@ final class AppModel: ObservableObject {
         let scanID = UUID()
         activeScanID = scanID
         scanning = true
-        Task {
+        Task { [self] in
             await index.startUp(
                 scanID: scanID,
                 onLiveChange: { [weak self] in
@@ -287,6 +290,9 @@ final class AppModel: ObservableObject {
                 },
                 onProgress: { [weak self] count, id in
                     Task { @MainActor in self?.onScanProgress(count, scanID: id) }
+                },
+                onOfflineVolumes: { [weak self] paths in
+                    Task { @MainActor in self?.offlineVolumes = paths }
                 },
                 onShareStatus: { [weak self] status in
                     Task { @MainActor in self?.shares = status }
@@ -308,12 +314,20 @@ final class AppModel: ObservableObject {
             refreshPowerSource()
             startShareCheck()
         }
+        let notifications = NSWorkspace.shared.notificationCenter
+        for name in [NSWorkspace.didMountNotification, NSWorkspace.didUnmountNotification,
+                     NSWorkspace.didRenameVolumeNotification] {
+            notifications.publisher(for: name).sink { [weak self] _ in
+                Task { await self?.index.checkExternalVolumes() }
+            }.store(in: &backgroundSubscriptions)
+        }
         // A sleep is when a NAS connection is most likely lost: reconnect on wake.
         NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
             guard let self else { return }
             Task { @MainActor in
                 if self.onACPower != nil { self.refreshPowerSource() }
+                await self.index.checkExternalVolumes()
                 await self.index.reconnectShares()
             }
         }
@@ -330,6 +344,7 @@ final class AppModel: ObservableObject {
                 try? await Task.sleep(nanoseconds: 30_000_000_000) // 30s
                 if Task.isCancelled { return }
                 if let self, self.powerToken < 0 { self.refreshPowerSource() }
+                await index.checkExternalVolumes()
                 await index.checkNetworkShares()
             }
         }

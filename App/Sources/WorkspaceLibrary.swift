@@ -7,6 +7,8 @@ final class WorkspaceLibrary: ObservableObject {
     static let shared = WorkspaceLibrary()
     @Published private(set) var archive: SearchWorkspaceArchive
     @Published private(set) var storageError: String?
+    @Published private(set) var favouriteFolders: [String]
+    private static let favouritesKey = "workspace.favouriteFolders"
     private(set) var historyGeneration: UInt64 = 0
     let preferences: UserDefaults
     private let store: SearchWorkspaceStore?
@@ -19,6 +21,7 @@ final class WorkspaceLibrary: ObservableObject {
 
     init(preferences: UserDefaults = .standard, storageURL: URL? = nil) {
         self.preferences = preferences
+        favouriteFolders = preferences.stringArray(forKey: Self.favouritesKey) ?? []
         if let storageURL { store = SearchWorkspaceStore(url: storageURL) }
         else if preferences === UserDefaults.standard {
             let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -83,6 +86,21 @@ final class WorkspaceLibrary: ObservableObject {
         claimedWindowIDs.remove(id)
         archive.windows.removeAll { $0.id == id }
         flush()
+    }
+
+    func isFavourite(_ path: String) -> Bool {
+        favouriteFolders.contains { $0.utf8.elementsEqual(path.utf8) }
+    }
+
+    func setFavourite(_ paths: [String], enabled: Bool) {
+        for path in paths where !path.isEmpty {
+            if enabled {
+                if !isFavourite(path) { favouriteFolders.append(path) }
+            } else {
+                favouriteFolders.removeAll { $0.utf8.elementsEqual(path.utf8) }
+            }
+        }
+        preferences.set(favouriteFolders, forKey: Self.favouritesKey)
     }
 
     func savedSearches(matching text: String) -> [SavedSearch] {

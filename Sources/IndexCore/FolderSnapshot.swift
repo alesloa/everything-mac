@@ -20,9 +20,7 @@ public struct FolderSnapshot: Sendable {
 
     public func record(for id: UInt32) -> FileRecord? {
         guard Int(id) < store.count, store.isLive(id), store.isDir(of: id) else { return nil }
-        return FileRecord(id: id, name: store.name(of: id), path: store.path(of: id),
-                          parent: store.parent(of: id), size: store.size(of: id),
-                          mtime: store.mtime(of: id), isDir: true, volID: store.volID(of: id))
+        return store.decodedRecord(id)
     }
 
     public func totals(for record: FileRecord) -> FolderTotals? {

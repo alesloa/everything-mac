@@ -3,6 +3,11 @@ import AppKit
 import IndexCore
 import UniformTypeIdentifiers
 
+private final class ResultNameCell: NSTableCellView {
+    // Source: issue #31 requests a label for cached files on unmounted drives.
+    let offlineLabel = NSTextField(labelWithString: "Offline")
+}
+
 struct ResultsTable: NSViewRepresentable {
     var rows: [FileRecord]
     var onSort: (QueryEngine.SortKey, Bool) -> Void
@@ -23,6 +28,7 @@ struct ResultsTable: NSViewRepresentable {
     var selectedRows: SearchRowSelection? = nil
     var onRowSelection: ((SearchRowSelection) -> Void)? = nil
     var onRowAction: ((SearchRowSelection, ResultSelectionAction) -> Void)? = nil
+    var offlineVolumes: Set<String> = []
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -109,6 +115,10 @@ struct ResultsTable: NSViewRepresentable {
         var highlights: [SelectionIdentity: RecordHighlights] = [:]
         private var contextRecords: [FileRecord] = []
         private var contextSelection: SearchRowSelection?
+        private var contextWasOffline = false
+        private var canAccessClickedFiles: Bool {
+            !contextWasOffline && ResultActions.available(clickedRecords(), offline: parent.offlineVolumes)
+        }
         var suppressSelectionCallback = false
         var suppressSortCallback = false
         var orderingTask: Task<Void, Never>?
@@ -130,7 +140,8 @@ struct ResultsTable: NSViewRepresentable {
             let sameSearch = parent.query == next.query && parent.sortKey == next.sortKey && parent.ascending == next.ascending
             let anchor = sameSearch ? visibleAnchor() : nil
             let updateTotalsVisibility = parent.showIndexedTotals != next.showIndexedTotals
-            let updateTotals = parent.folderTotals?.snapshotID != next.folderTotals?.snapshotID
+            let updateCells = parent.folderTotals?.snapshotID != next.folderTotals?.snapshotID ||
+                parent.offlineVolumes != next.offlineVolumes
             parent = next
             if rowsChanged { orderingTask?.cancel(); orderingTask = nil; rowCache = [:] }
             if updateTotalsVisibility { applyIndexedTotalsOverride() }
@@ -138,7 +149,7 @@ struct ResultsTable: NSViewRepresentable {
             suppressSelectionCallback = true
             defer { suppressSelectionCallback = false }
             if rowsChanged || table?.numberOfRows != rowCount { table?.reloadData() }
-            else if updateTotals, let table {
+            else if updateCells, let table {
                 table.reloadData(forRowIndexes: visibleRowIndexes(), columnIndexes: IndexSet(integersIn: 0..<table.tableColumns.count))
             }
             let indexes = initialSelectionIndexes(selected)
@@ -193,7 +204,7 @@ struct ResultsTable: NSViewRepresentable {
         }
 
         func tableView(_ tableView: NSTableView, pasteboardWriterForRow row: Int) -> (any NSPasteboardWriting)? {
-            guard let record = record(at: row) else { return nil }
+            guard let record = record(at: row), ResultActions.available([record], offline: parent.offlineVolumes) else { return nil }
             return URL(fileURLWithPath: record.path) as NSURL
         }
 
@@ -207,7 +218,13 @@ struct ResultsTable: NSViewRepresentable {
             if key == "name" {
                 let cell = nameCell(t)
                 applyText(rec.name, ranges: highlights[SelectionIdentity(rec)]?.name ?? [], to: cell.textField)
-                cell.imageView?.image = FileIcons.icon(ext: Self.ext(rec.name), isDir: rec.isDir)
+                // Source: issue #31 and the mount state of the indexed path.
+                let offline = parent.offlineVolumes.containsVolume(of: rec.path)
+                cell.imageView?.image = offline ? NSImage(systemSymbolName: "externaldrive.badge.xmark",
+                    accessibilityDescription: "Offline") : FileIcons.icon(ext: Self.ext(rec.name), isDir: rec.isDir)
+                cell.imageView?.contentTintColor = offline ? .secondaryLabelColor : nil
+                cell.toolTip = offline ? rec.path + " · Offline" : nil
+                cell.offlineLabel.isHidden = !offline
                 return cell
             }
             let cell = textCell(t)
@@ -256,25 +273,32 @@ struct ResultsTable: NSViewRepresentable {
         }
 
         // Name cell: 16×16 icon on the left, name text after it.
-        @MainActor private func nameCell(_ t: NSTableView) -> NSTableCellView {
+        @MainActor private func nameCell(_ t: NSTableView) -> ResultNameCell {
             let id = NSUserInterfaceItemIdentifier("namecell")
-            if let c = t.makeView(withIdentifier: id, owner: self) as? NSTableCellView { return c }
-            let c = NSTableCellView()
+            if let c = t.makeView(withIdentifier: id, owner: self) as? ResultNameCell { return c }
+            let c = ResultNameCell()
             let iv = NSImageView()
             iv.imageScaling = .scaleProportionallyUpOrDown
             let tf = NSTextField(labelWithString: "")
             c.imageView = iv; c.textField = tf
-            c.addSubview(iv); c.addSubview(tf)
+            tf.lineBreakMode = .byTruncatingMiddle
+            let status = c.offlineLabel
+            status.textColor = .secondaryLabelColor
+            status.font = .systemFont(ofSize: NSFont.smallSystemFontSize, weight: .medium)
+            status.setContentCompressionResistancePriority(.required, for: .horizontal)
+            let line = NSStackView(views: [tf, status])
+            line.spacing = 8
+            c.addSubview(iv); c.addSubview(line)
             iv.translatesAutoresizingMaskIntoConstraints = false
-            tf.translatesAutoresizingMaskIntoConstraints = false
+            line.translatesAutoresizingMaskIntoConstraints = false
             NSLayoutConstraint.activate([
                 iv.leadingAnchor.constraint(equalTo: c.leadingAnchor, constant: 4),
                 iv.centerYAnchor.constraint(equalTo: c.centerYAnchor),
                 iv.widthAnchor.constraint(equalToConstant: 16),
                 iv.heightAnchor.constraint(equalToConstant: 16),
-                tf.leadingAnchor.constraint(equalTo: iv.trailingAnchor, constant: 4),
-                tf.trailingAnchor.constraint(lessThanOrEqualTo: c.trailingAnchor, constant: -4),
-                tf.centerYAnchor.constraint(equalTo: c.centerYAnchor)])
+                line.leadingAnchor.constraint(equalTo: iv.trailingAnchor, constant: 4),
+                line.trailingAnchor.constraint(lessThanOrEqualTo: c.trailingAnchor, constant: -4),
+                line.centerYAnchor.constraint(equalTo: c.centerYAnchor)])
             c.identifier = id
             return c
         }
@@ -310,6 +334,7 @@ struct ResultsTable: NSViewRepresentable {
         @objc func ctxTrash()    { performClicked(.trash) }
         @objc func ctxCopyFiles() { performClicked(.copyFiles) }
         @objc func ctxPasteFiles() {
+            guard canAccessClickedFiles else { return }
             let count = contextSelection?.count ?? clickedRecords().count
             ResultActions.pasteFiles(into: count == 1 ? clickedRecord() : nil)
         }
@@ -324,6 +349,10 @@ struct ResultsTable: NSViewRepresentable {
             } else { action.perform(selectedRecords()) }
         }
         private func performClicked(_ action: ResultSelectionAction) {
+            switch action {
+            case .copyName, .copyPath: break
+            default: guard canAccessClickedFiles else { return }
+            }
             if let contextSelection { perform(contextSelection, action: action) }
             else { action.perform(clickedRecords()) }
         }
@@ -339,6 +368,8 @@ struct ResultsTable: NSViewRepresentable {
                 return column.isHidden || (table?.tableColumns.filter({ !$0.isHidden }).count ?? 0) > 1
             }
             guard !clickedRecords().isEmpty, !ResultActions.state.isBusy else { return false }
+            if menuItem.action == #selector(ctxCopyName) || menuItem.action == #selector(ctxCopyPath) { return true }
+            guard canAccessClickedFiles else { return false }
             if menuItem.action == #selector(ctxPasteFiles) { return ResultActions.canPasteFiles }
             return true
         }
@@ -363,14 +394,15 @@ struct ResultsTable: NSViewRepresentable {
                         contextSelection = SearchRowSelection(list: list, rows: rows)
                     }
                 } else { contextRecords = [] }
+                contextWasOffline = !ResultActions.available(contextRecords, offline: parent.offlineVolumes)
                 for item in menu.items where item.action != nil {
-                    item.isEnabled = !contextRecords.isEmpty && !ResultActions.state.isBusy
+                    item.isEnabled = validateMenuItem(item)
                 }
                 return
             }
             guard menu === openWithMenu else { return }
             menu.removeAllItems()
-            guard let rec = clickedRecord() else { return }
+            guard canAccessClickedFiles, let rec = clickedRecord() else { return }
             let url = URL(fileURLWithPath: rec.path)
             let ws = NSWorkspace.shared
             var apps = ws.urlsForApplications(toOpen: url)
@@ -410,14 +442,14 @@ struct ResultsTable: NSViewRepresentable {
         @objc func ctxOpenWithChoose() {
             let records = clickedRecords()
             let selection = contextSelection
-            guard !records.isEmpty else { return }
+            guard canAccessClickedFiles else { return }
             let panel = NSOpenPanel()
             panel.title = "Choose Application"
             panel.directoryURL = URL(fileURLWithPath: "/Applications")
             panel.allowedContentTypes = [.application]
             panel.allowsMultipleSelection = false
             panel.canChooseDirectories = false
-            if panel.runModal() == .OK, let app = panel.url {
+            if panel.runModal() == .OK, let app = panel.url, ResultActions.available(records) {
                 if let selection { perform(selection, action: .openWith(app)) }
                 else { ResultActions.open(records, with: app) }
             }

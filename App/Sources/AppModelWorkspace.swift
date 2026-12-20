@@ -90,9 +90,11 @@ extension AppModel {
         try workspace.library.saveSearch(saved); return saved
     }
 
-    func openSavedSearch(_ saved: SavedSearch) {
-        applyWorkspace(saved.state)
-        workspace.recordNow(saved.state)
+    func openSavedSearch(_ saved: SavedSearch, keepSidebar: Bool = false) {
+        var state = saved.state
+        if keepSidebar { state.folderSidebarVisible = true }
+        applyWorkspace(state)
+        workspace.recordNow(state)
         openedBookmark = (saved, workspaceSnapshot)
     }
 

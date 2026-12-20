@@ -40,7 +40,8 @@ enum PreviewFileAccess {
     // requests an iCloud download or invokes a provider for a dataless file.
     static func inspect(_ record: FileRecord, allowsNetwork: Bool,
                         isCancelled: @Sendable () -> Bool = { Task.isCancelled }) -> PreviewFile? {
-        guard !isCancelled(), !record.isDir, record.path.hasPrefix("/"),
+        guard !isCancelled(), !record.isDir, ExternalVolumes.matches(ExternalVolumes.requirements(for: [record])),
+              record.path.hasPrefix("/"),
               !record.path.utf8.contains(0),
               allowsNetwork || isOnLocalMount(record.path) else { return nil }
         var metadata = stat()
