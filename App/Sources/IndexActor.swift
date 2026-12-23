@@ -827,6 +827,21 @@ actor IndexActor {
     private var replayCheckpointBlocked = false
     private var drainScheduled = false
     private var draining = false
+    // Before this moment the queue rests, so a huge folder that changes all the
+    // time (a browser cache) is not listed nonstop.
+    private(set) var restUntil = ContinuousClock.now
+
+    // Rest for ten times the cost of the last drain. The cap keeps new files as
+    // prompt as the 3 s window refresh in AppModel.liveRefresh. A drain that costs
+    // more than 0.3 s reaches it and then uses a larger share of the time.
+    func rest(afterDrainFrom started: ContinuousClock.Instant, to ended: ContinuousClock.Instant) {
+        restUntil = ended + min(.seconds(3), (ended - started) * 10)
+    }
+
+    // Wait 0.5 s to coalesce a burst, or until the rest ends if that is later.
+    func nextDrain(after now: ContinuousClock.Instant) -> ContinuousClock.Instant {
+        max(now + .milliseconds(500), restUntil)
+    }
 
     // Returns whether a change reported a volume-wide overflow.
     @discardableResult
@@ -853,8 +868,9 @@ actor IndexActor {
         // A drain is already pending or running — it will sweep up what we just added.
         guard rebuildID == nil, !drainScheduled, !draining else { return volumeOverflow }
         drainScheduled = true
+        let due = nextDrain(after: .now)
         Task { [weak self] in
-            try? await Task.sleep(nanoseconds: 500_000_000) // coalesce a 0.5s burst
+            try? await Task.sleep(until: due, clock: .continuous)
             await self?.drainChanges()
         }
         return volumeOverflow
@@ -864,8 +880,10 @@ actor IndexActor {
         drainScheduled = false
         guard rebuildID == nil, !draining else { return }
         draining = true
+        let started = ContinuousClock.now
         defer {
             draining = false
+            rest(afterDrainFrom: started, to: .now)
             if !pendingDirs.isEmpty { enqueueChanges([]) }
         }
         var processed = 0

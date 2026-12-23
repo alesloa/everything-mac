@@ -4,6 +4,11 @@ All notable changes to EverythingMac are recorded here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html) (`MAJOR.MINOR.PATCH`).
 
+## [0.7.2] - 2026-12-23
+
+### Fixed
+- The app no longer keeps a processor core busy while idle. Live updates place changed files into the existing order instead of sorting every result again, except in fuzzy searches sorted by relevance. Covered, hidden and minimized windows update when you show them again, closed windows stop working and free their results, and very large busy folders are read less often. [#34](https://github.com/alesloa/everything-mac/issues/34)
+
 ## [0.7.1] - 2026-12-20
 
 ### Added
@@ -184,6 +189,7 @@ All notable changes to EverythingMac are recorded here. The format is based on
 ### Added
 - First public release. Instant filename and folder search across every mounted volume, updating as you type. FSEvents-backed live index, a binary on-disk cache for instant restarts, and right-click actions (Open, Open With, Reveal in Finder, Copy Path/Name, Move to Trash).
 
+[0.7.2]: https://github.com/alesloa/everything-mac/compare/v0.7.1...v0.7.2
 [0.7.1]: https://github.com/alesloa/everything-mac/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/alesloa/everything-mac/compare/v0.6.3...v0.7.0
 [0.6.1]: https://github.com/alesloa/everything-mac/compare/v0.6.0...v0.6.1

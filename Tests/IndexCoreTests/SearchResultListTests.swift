@@ -3,11 +3,11 @@ import Testing
 @testable import IndexCore
 
 @Suite struct SearchResultListTests {
-    private func fixture() -> FileStore {
+    private func fixture(rows: Int = 12_001) -> FileStore {
         var store = FileStore()
         let root = store.append(name: "/", parent: FileStore.noParent, size: 0, mtime: 0, isDir: true, volID: 1)
-        for number in (0..<12_001).reversed() {
-            store.append(name: "report-\(number % 6000).txt", parent: root, size: UInt64(number),
+        for number in (0..<rows).reversed() {
+            store.append(name: "report-\(number % (rows / 2)).txt", parent: root, size: UInt64(number),
                          mtime: Int64(number), isDir: false, volID: 1)
         }
         return store
@@ -113,6 +113,70 @@ import Testing
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
         #expect(try CatalogIO.exportSelection(pinned, to: directory.appendingPathComponent("selected.txt"), format: .txt) == list.count)
+    }
+
+    // Issue #34: every live refresh sorted all matches again, using a full core while idle.
+    @Test func liveRefreshReusesTheFinishedOrderAndMatchesACompleteSort() async throws {
+        // Small on purpose: timed tests in other suites run at the same moment.
+        var store = fixture(rows: 601)
+        let folder = store.append(name: "report-folder", parent: 0, size: 0, mtime: 0, isDir: true, volID: 1)
+        let index = SearchIndex(); index.publish(store)
+        let query = Query(text: "report")
+        for sort in [QueryEngine.SortKey.name, .size, .mtime, .kind, .path] {
+            for ascending in [true, false] {
+                let first = await index.searchReport(query, sort: sort, ascending: ascending, limit: 8, includeAllResults: true)
+                var shown = try #require(first.resultList)
+                #expect(await shown.prepare())
+                for round in 0..<3 {
+                    // Duplicate names, sizes and dates cover ties at the insertion point.
+                    for number in [0, 17, 299, 700 + round] {
+                        store.append(name: "report-\(number).txt", parent: round == 1 ? folder : 0, size: UInt64(number),
+                                     mtime: Int64(number), isDir: false, volID: 1)
+                    }
+                    store.append(name: "unrelated-\(round).txt", parent: 0, size: 1, mtime: 1, isDir: false, volID: 1)
+                    store.markDeleted(try #require(shown.record(at: 0)).id)
+                    store.markDeleted(try #require(shown.record(at: 400 + round)).id)
+                    if round == 2 { store.adoptCompaction(try store.storageSnapshot().compacted(), expectedRevision: store.revision) }
+                    index.publish(store)
+                    let next = await index.searchReport(query, sort: sort, ascending: ascending, limit: 8,
+                                                        includeAllResults: true, reusing: shown)
+                    let list = try #require(next.resultList)
+                    #expect(list.isPrepared, "A live refresh discarded the finished order")
+                    let expected = QueryEngine().sort(QueryEngine().search(query, in: store), by: sort, ascending: ascending, in: store)
+                    #expect((0..<list.count).compactMap { list.record(at: $0)?.id } == expected)
+                    #expect(next.records.map(\.id) == Array(expected.prefix(8)) && next.totalMatches == expected.count)
+                    shown = list
+                }
+            }
+        }
+    }
+
+    @Test func rebuiltIndexAndFuzzyRankingDoNotReuseAnOldOrder() async throws {
+        let index = SearchIndex(); index.publish(fixture(rows: 601))
+        let first = await index.searchReport(Query(text: "report"), sort: .name, limit: 8, includeAllResults: true)
+        let shown = try #require(first.resultList)
+        #expect(await shown.prepare())
+        // A rebuild reuses the same slot numbers for different files.
+        var rebuilt = FileStore()
+        rebuilt.append(name: "/", parent: FileStore.noParent, size: 0, mtime: 0, isDir: true, volID: 1)
+        for number in 0..<20 {
+            rebuilt.append(name: "report-\(19 - number).txt", parent: 0, size: 0, mtime: 0, isDir: false, volID: 1)
+        }
+        index.publish(rebuilt)
+        let next = await index.searchReport(Query(text: "report"), sort: .name, limit: 8, includeAllResults: true, reusing: shown)
+        let list = try #require(next.resultList)
+        #expect(!list.isPrepared)
+        #expect(await list.prepare())
+        #expect((0..<list.count).compactMap { list.record(at: $0)?.id }
+            == QueryEngine().sort(Array(1...20), by: .name, ascending: true, in: rebuilt))
+
+        let fuzzy = Query(text: "rprt", fuzzy: true)
+        let ranked = try #require(await index.searchReport(fuzzy, limit: 8, includeAllResults: true).resultList)
+        #expect(await ranked.prepare())
+        rebuilt.append(name: "rprt.txt", parent: 0, size: 0, mtime: 0, isDir: false, volID: 1)
+        index.publish(rebuilt)
+        let reranked = await index.searchReport(fuzzy, limit: 8, includeAllResults: true, reusing: ranked)
+        #expect(reranked.records.map(\.id) == QueryEngine().rankedPrefix(QueryEngine().matches(fuzzy, in: rebuilt), limit: 8, in: rebuilt))
     }
 
     @Test func tailPagesMatchCompleteOrderingIncludingDuplicateTies() async throws {

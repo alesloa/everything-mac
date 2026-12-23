@@ -182,6 +182,14 @@ final class AppModel: ObservableObject {
     private var rebuildTask: Task<Void, Never>?
     private var activeScanID: UUID?
     private weak var backgroundOwner: AppModel?
+    // The model that runs the index for search windows has no results of its own
+    // to show. Searching there too would repeat an all-files query per refresh.
+    private var servesWindows = false
+    // A covered, minimized or closed window skips live refreshes and catches up once.
+    private var windowVisible = true
+    private var missedRefresh = false
+    // Bookmark and settings changes still reach the model of a closed window.
+    private var windowIsClosed = false
     private var backgroundSubscriptions: Set<AnyCancellable> = []
     private var loadedCatalogStore: CatalogStore?
 
@@ -229,6 +237,7 @@ final class AppModel: ObservableObject {
         guard !bootstrapped else { return }
         bootstrapped = true
         backgroundOwner = background
+        background.servesWindows = true
         loadPrefs()
         total = background.total; scanning = background.scanning; shares = background.shares
         rules = background.rules; fdaGranted = background.fdaGranted
@@ -248,10 +257,39 @@ final class AppModel: ObservableObject {
         background.$awaitingFullDiskAccess.sink { [weak self] value in self?.awaitingFullDiskAccess = value }
             .store(in: &backgroundSubscriptions)
         background.$indexRevision.sink { [weak self] revision in
-            self?.indexRevision = revision
-            self?.refreshFolderDetailsIfNeeded()
-            self?.refreshResultsFromIndex()
+            guard let self else { return }
+            indexRevision = revision
+            // Old results keep the whole index file they came from. A rebuild or a
+            // compaction replaces that file, so then a covered window refreshes once.
+            let holdsOldFile = resultList.map(index.searchIndex.hasReplacedStorage) ?? false
+            guard windowVisible || holdsOldFile else { missedRefresh = true; return }
+            missedRefresh = false
+            refreshFolderDetailsIfNeeded()
+            refreshResultsFromIndex()
         }.store(in: &backgroundSubscriptions)
+    }
+
+    func setWindowVisible(_ visible: Bool) {
+        windowVisible = visible
+        if visible { windowIsClosed = false }
+        guard visible, missedRefresh else { return }
+        missedRefresh = false
+        refreshFolderDetailsIfNeeded()
+        refreshResultsFromIndex()
+    }
+
+    // SwiftUI keeps the model of a closed window. Its results and folder tree each
+    // hold the index as it was, so let go of them. They return if it is shown again.
+    func windowClosed() {
+        windowIsClosed = true
+        windowVisible = false
+        missedRefresh = true
+        indexRefreshPending = false
+        searchTask?.cancel(); searchTask = nil; searchSeq &+= 1
+        pendingResultList?.cancel(); pendingResultList = nil
+        resultList = nil; results = []; visibleResults = []
+        rowSelection = nil; selectionGeneration &+= 1
+        folderDetails.clear()
     }
 
     func continueWithoutFullDiskAccess() {
@@ -415,7 +453,7 @@ final class AppModel: ObservableObject {
     }
 
     func runSearch(preservingOrder: Bool = false) async {
-        guard !Task.isCancelled else { return }
+        guard !Task.isCancelled, !servesWindows, !windowIsClosed else { return }
         if !preservingOrder { explicitSearches += 1 }
         defer { if !preservingOrder { explicitSearches -= 1 } }
         searchTask?.cancel()
@@ -441,9 +479,12 @@ final class AppModel: ObservableObject {
         searchError = nil
         let sort = sortKey, ascending = ascending, scope = folderSearchScope
         let presentation = DisplayedSearch(query: query, sort: sort, ascending: ascending, scope: scope)
+        // A live refresh of the same search only merges changed rows into the order on screen.
+        let shown = preservingOrder && displayedSearch == presentation && resultList?.hasStartedOrdering == true
+            ? resultList : nil
         let worker = Task {
-            await index.searchIndex.searchReport(query, sort: sort, ascending: ascending,
-                                                 limit: 5000, folderSelection: scope, includeAllResults: true)
+            await index.searchIndex.searchReport(query, sort: sort, ascending: ascending, limit: 5000,
+                                                 folderSelection: scope, includeAllResults: true, reusing: shown)
         }
         searchTask = worker
         let r = await withTaskCancellationHandler { await worker.value } onCancel: { worker.cancel() }
@@ -567,6 +608,7 @@ final class AppModel: ObservableObject {
     }
 
     func refreshFolderDetailsIfNeeded() {
+        guard !windowIsClosed else { return }
         if indexedFolderTotals || folderSidebarVisible { folderDetails.refresh() }
         else { folderDetails.cancel() }
     }

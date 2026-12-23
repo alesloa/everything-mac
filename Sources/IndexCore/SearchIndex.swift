@@ -43,18 +43,27 @@ public final class SearchIndex: @unchecked Sendable {
         return await searchReport(query, sort: sort, ascending: ascending, limit: limit).records
     }
 
+    /// True when `list` is the reason an index file that was replaced stays on disk.
+    public func hasReplacedStorage(of list: SearchResultList) -> Bool {
+        list.baseIdentity != lock.withLock { current.store.baseIdentity }
+    }
+
+    /// `previous` must come from the same query, sort and scope. Its order is
+    /// reused, so a live refresh does not sort every match again.
     public func searchReport(_ query: Query, sort: QueryEngine.SortKey = .relevance,
                              ascending: Bool = true, limit: Int = 5000,
                              scope: FolderScope? = nil, folderSelection: FolderSearchScope? = nil,
-                             includeAllResults: Bool = false) async -> SearchReport {
+                             includeAllResults: Bool = false,
+                             reusing previous: SearchResultList? = nil) async -> SearchReport {
         let query = query.refreshingRelativeDates()
+        let finished = await previous?.finishedOrder()
         let snapshot = lock.withLock { current }
         let cancellation = SearchCancellation()
         return await withTaskCancellationHandler {
             let worker = Task.detached(priority: .userInitiated) {
                 snapshot.search(query, sort: sort, ascending: ascending, limit: limit, scope: scope,
                                 folderSelection: folderSelection,
-                                includeAllResults: includeAllResults,
+                                includeAllResults: includeAllResults, finished: finished,
                                 isCancelled: { cancellation.isCancelled })
             }
             return await worker.value
@@ -124,6 +133,7 @@ public final class SearchIndex: @unchecked Sendable {
 
         func search(_ query: Query, sort: QueryEngine.SortKey, ascending: Bool, limit: Int,
                     scope: FolderScope?, folderSelection: FolderSearchScope?, includeAllResults: Bool,
+                    finished: (ids: [UInt32], store: FileStore)?,
                     isCancelled: @escaping @Sendable () -> Bool) -> SearchReport {
             let empty = SearchReport(records: [], totalMatches: 0, snapshotID: id, revision: store.revision)
             guard !isCancelled() else { return empty }
@@ -176,8 +186,17 @@ public final class SearchIndex: @unchecked Sendable {
             case .exact(let ids): totalMatches = ids.count
             case .fuzzy(let scored): totalMatches = scored.count
             }
+            // Relevance ranks fuzzy matches by score, which is not a stored field.
+            var refreshed: [UInt32]?
+            if let finished, finished.store.sharesSlots(with: store), sort != .relevance || !query.hasFuzzyTerms {
+                refreshed = engine.refreshedOrder(finished.ids, matching: displayedMatches.ids, by: sort,
+                                                  ascending: ascending, in: store, isCancelled: isCancelled)
+                guard !isCancelled() else { return empty }
+            }
             let sorted: [UInt32]
             switch displayedMatches {
+            case _ where refreshed != nil:
+                sorted = Array(refreshed!.prefix(limit))
             case .fuzzy(let scored) where sort == .relevance:
                 sorted = engine.rankedPrefix(scored, limit: limit, bestFirst: ascending,
                                              in: store, isCancelled: isCancelled)
@@ -195,7 +214,7 @@ public final class SearchIndex: @unchecked Sendable {
                 records.append(store.decodedRecord(id))
             }
             let list = includeAllResults ? SearchResultList(store: store, snapshotID: id,
-                matchingIDs: displayedMatches.ids, initialIDs: sorted, ordering: { [store] cancelled in
+                matchingIDs: displayedMatches.ids, initialIDs: sorted, orderedIDs: refreshed, ordering: { [store] cancelled in
                     switch displayedMatches {
                     case .fuzzy(let scored) where sort == .relevance:
                         return engine.rankedPrefix(scored, limit: totalMatches, bestFirst: ascending,

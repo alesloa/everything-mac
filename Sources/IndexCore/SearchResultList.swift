@@ -7,6 +7,8 @@ public final class SearchResultList: @unchecked Sendable {
     public let id = UUID()
     public let snapshotID: UUID
     public let count: Int
+    /// The order came from an earlier list, so this one never sorts every match.
+    public let reusedOrder: Bool
     private let store: FileStore
     private let initialIDs: [UInt32]
     private let matchingIDs: [UInt32]
@@ -20,13 +22,23 @@ public final class SearchResultList: @unchecked Sendable {
     private var tailPreparation: Task<[UInt32], Never>?
 
     init(store: FileStore, snapshotID: UUID, matchingIDs: [UInt32], initialIDs: [UInt32],
+         orderedIDs: [UInt32]? = nil,
          ordering: @escaping @Sendable (@escaping @Sendable () -> Bool) -> [UInt32],
          trailing: @escaping @Sendable (@escaping @Sendable () -> Bool) -> [UInt32]) {
         self.store = store; self.snapshotID = snapshotID
         self.matchingIDs = matchingIDs; self.initialIDs = initialIDs
         self.count = matchingIDs.count; self.ordering = ordering; self.trailing = trailing
-        if initialIDs.count == count { orderedIDs = initialIDs }
+        reusedOrder = orderedIDs != nil
+        self.orderedIDs = initialIDs.count == count ? initialIDs : orderedIDs
     }
+
+    /// Waits for an order already being prepared instead of starting a second sort.
+    func finishedOrder() async -> (ids: [UInt32], store: FileStore)? {
+        guard await prepare() else { return nil }
+        return lock.withLock { orderedIDs }.map { ($0, store) }
+    }
+
+    var baseIdentity: ObjectIdentifier? { store.baseIdentity }
 
     deinit { cancel() }
 

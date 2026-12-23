@@ -30,5 +30,6 @@ import IndexCore
     }
 
     func cancel() { task?.cancel(); task = nil }
+    func clear() { cancel(); snapshot = nil }
     deinit { task?.cancel() }
 }

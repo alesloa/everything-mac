@@ -33,6 +33,7 @@ struct GlobalAccessWindowRegistration: NSViewRepresentable {
     final class RegistrationView: NSView {
         var model: AppModel
         private var closeObserver: AnyCancellable?
+        private var visibilityObserver: AnyCancellable?
         private weak var attachedWindow: NSWindow?
 
         init(model: AppModel) { self.model = model; super.init(frame: .zero) }
@@ -42,15 +43,29 @@ struct GlobalAccessWindowRegistration: NSViewRepresentable {
 
         func attach() {
             guard let window else { return }
+            // macOS reports a window as not visible when it is fully covered,
+            // minimized, hidden, closed or on another Space. It sends a notice only
+            // for a change, so read the state here for a window that opens covered.
+            if attachedWindow !== window { model.setWindowVisible(window.occlusionState.contains(.visible)) }
             if let previous = attachedWindow, previous !== window { SearchWindowRegistry.shared.detach(previous) }
             attachedWindow = window
             SearchWindowRegistry.shared.attach(window, model: model)
+            visibilityObserver = NotificationCenter.default
+                .publisher(for: NSWindow.didChangeOcclusionStateNotification, object: window)
+                .sink { [weak self, weak window] _ in
+                    MainActor.assumeIsolated {
+                        guard let self, let window else { return }
+                        self.model.setWindowVisible(window.occlusionState.contains(.visible))
+                    }
+                }
             closeObserver = NotificationCenter.default.publisher(for: NSWindow.willCloseNotification, object: window)
                 .sink { [weak window] _ in
                     MainActor.assumeIsolated {
                         if let window {
                             if !AppDelegate.isTerminating {
-                                SearchWindowRegistry.shared.model(for: window)?.workspace.closeWindow()
+                                let model = SearchWindowRegistry.shared.model(for: window)
+                                model?.workspace.closeWindow()
+                                model?.windowClosed()
                             }
                             SearchWindowRegistry.shared.detach(window)
                         }
